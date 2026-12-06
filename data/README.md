@@ -42,9 +42,11 @@ sh data/build_fixture.sh                      # from the repository root
 `data/forecast/out`, where the backend and `infra/docker-compose.yml` already look for them.
 Override with `RAW`, `CLEAN`, `FC_OUT` and `PY` environment variables.
 
-The fixture is 31 days, so the forecast stage's no-leakage check cannot pass on it. The check is a
-real invariant and is neither weakened nor faked: the script attempts the stage, reports it as
-skipped when it fails, and exits 0 as long as this run produced `data/clean/glazed.duckdb`. Without
+The fixture's calendar spans 31 days, but its sales and inventory facts cover only a couple of them — far too
+little for the holdout forecast. The script therefore attempts the forecast stage and, when it fails, says so and
+exits 0 as long as this run produced `data/clean/glazed.duckdb`. The failure is reported, never swallowed: the
+stage's own error is printed above the skip notice, and the no-leakage check is neither weakened nor faked. If that
+stage fails for some other reason, read the error — the skip notice assumes the fixture is the cause. Without
 `forecast.parquet` the backend falls back to its weekday baseline — supported and acceptable.
 
 These are toy numbers: the fixture build exists to validate a deploy (DuckDB opens, the API starts,

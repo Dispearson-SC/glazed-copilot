@@ -1,4 +1,4 @@
-.PHONY: deps test backend-test cli-test etl-test frontend-test api up down data data-local load-data seed-memory cli submodules
+.PHONY: deps test backend-test cli-test etl-test frontend-test api up down data data-local data-fixture load-data seed-memory cli submodules
 PY ?= python3
 # Always an absolute --env-file: compose reads .env from infra/ otherwise and COMMAND_CODE_API_KEY ends up empty.
 COMPOSE = docker compose -f $(CURDIR)/infra/docker-compose.yml $(if $(wildcard $(CURDIR)/.env),--env-file $(CURDIR)/.env,$(warning .env missing: secrets will be empty))
@@ -45,7 +45,7 @@ data-local: submodules
 # Derived data from the versioned raw_min fixtures, for when the raw dataset is not available: enough to boot the
 # stack and validate a deployment, with toy numbers. See data/README.md.
 data-fixture:
-	sh data/build_fixture.sh
+	PY=$(PY) sh data/build_fixture.sh
 
 # Whole stack: Postgres, backend, Agent-Core and its peer worker. Needs .env (see .env.example).
 up:
