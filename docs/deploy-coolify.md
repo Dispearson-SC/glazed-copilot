@@ -79,16 +79,48 @@ The Command Code provider is OpenAI-compatible, so the same credential travels u
   `OPENAI_API_KEY`), so the compose file wires `OPENAI_API_KEY: ${COMMAND_CODE_API_KEY:-}` there.
 
 In practice: set `COMMAND_CODE_API_KEY` once and Agent-Core picks it up automatically. You do **not** create a
-second copy of the Command Code key. The `OPENAI_API_KEY` you create as a Coolify variable is a *different*
-credential: it is the OpenAI key that powers voice (`gpt-live-1.1`, override with `GLAZED_LIVE_MODEL`) and the
-backend's own voice session endpoint. If you skip it, the app still boots and only voice is unavailable.
+second copy of the Command Code key.
+
+Voice uses its **own** key and its own namespace: `GLAZED_LIVE_API_KEY` (with `GLAZED_LIVE_API_BASE`, default
+`https://api.openai.com`) is the OpenAI credential that powers `gpt-live-1.1` sessions. It is deliberately not
+called `OPENAI_API_KEY`: that name already means *the Command Code key* on the `core` service, and a variable
+carrying two different credentials on two services of one deployment is the kind of trap that costs an afternoon.
+If you skip it, the app still boots, `GET /api/v1/voice/config` reports voice disabled and only voice is
+unavailable.
+
+### The litellm base seam (read this before changing endpoints)
+
+Agent-Core never hard-codes a base URL: it asks litellm, and `OpenAIGPTConfig.get_api_base()` resolves, in this
+order, `OPENAI_BASE_URL` -> `OPENAI_API_BASE` -> `https://api.openai.com/v1`. This profile always sets
+`OPENAI_API_BASE` (with the Command Code URL as its default), so the third step can never fire.
+
+Two ways to break that, both silent:
+
+- **Never set `OPENAI_BASE_URL`** on this stack. It is read *before* `OPENAI_API_BASE`, so one stale value in the
+  host or Coolify environment redirects every model call - and it carries the Command Code key with it.
+- **Never run the `core` image without `OPENAI_API_BASE`.** litellm would then fall back to `api.openai.com`,
+  take the Command Code credential with it, and the only symptom is a 401 that reads like a bad key.
+
+To prove the resolution on the built image, before trusting a deployment:
+
+```sh
+docker run --rm --network none -e OPENAI_API_BASE=https://api.commandcode.ai/provider/v1 \
+  -e OPENAI_API_KEY=sk-fake <core-image> \
+  python -c "from agent_core.adapters.driven.llm_litellm.models import model_for; \
+              m=model_for('openai/deepseek/deepseek-v4.1-flash', None); \
+              print(m.client.base_url, m.model_name)"
+```
+
+It must print the `commandcode.ai` base and `deepseek/deepseek-v4.1-flash`. If it prints an `openai.com` base,
+stop and fix the environment before sending real traffic.
 
 Optional, all with working defaults: `COMMAND_CODE_API_BASE`
 (`https://api.commandcode.ai/provider/v1`), `COMMAND_CODE_MODEL` (`deepseek/deepseek-v4.1-flash`),
 `VITE_DEFAULT_SIM_TODAY` (build-time demo clock date), `DATA_BUILD_MEM` (`6g`), `GLAZED_ORDER_POLICY` (`margin`),
 `GLAZED_WASTE_PENALTY` (`0`), `GLAZED_PROMO_SUGGESTIONS` (`true`), `GLAZED_FORECAST_PATH`
 (`/forecast/forecast.parquet`), `GLAZED_CORE_URL` (fixed at `http://core:8000` inside the file),
-`GLAZED_LIVE_MODEL` (`gpt-live-1.1`).
+`GLAZED_VOICE` (`true`), `GLAZED_LIVE_API_BASE` (`https://api.openai.com`), `GLAZED_LIVE_MODEL` (`gpt-live-1.1`),
+`GLAZED_LIVE_INSTRUCTIONS` (the conversation prompt sent to GPT-Live; empty uses the built-in Spanish default).
 
 Known limitation of this profile: the backend's database role `glazed_app` is created by
 `infra/postgres-init.sql` with the literal password `glazed_dev`, which `GLAZED_DATABASE_URL` in the compose file

@@ -1,182 +1,153 @@
-"""Voice use cases: the speakable-text conversion, the replay cache and the public configuration.
+"""Voice use cases: the GPT-Live session the browser negotiates, the delegation bridge and the configuration the UI
+reads.
 
-The chat reply is markdown; reading it aloud verbatim sounds broken ("asterisk asterisk") and costs latency, so it is
-reduced to plain sentences and capped at a sentence boundary before synthesis."""
+The browser speaks and listens over WebRTC (GPT-Live `gpt-live-1.1`); reasoning is delegated to this backend
+(`delegation: {"type": "client"}`), so nothing here synthesizes or transcribes audio."""
 from __future__ import annotations
 
 import re
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from collections import OrderedDict
+import time
 from typing import Any
 
-MAX_SPEAK_CHARS = 900  # one provider call
-MAX_TOTAL_CHARS = 6000  # hard upper bound for the whole spoken reply
-MAX_PARALLEL = 4
-CLOSING = " El resto está en la pantalla."
-MAX_AUDIO_BYTES = 2 * 1024 * 1024
+MAX_SDP_BYTES = 64 * 1024  # a browser offer is a few KB; anything near this is not an SDP
+MAX_CONTEXT_CHARS = 1200  # previous conversation handed to the session, as part of its instruction
 MAX_SECONDS = 60
+MAX_SPOKEN_CHARS = 2000  # ~500 tokens: the provider's per-append limit, and about 40 seconds of speech
+DELEGATION_FAILED = "No pude obtener el dato en este momento. ¿Te lo digo de nuevo en un momento?"
+ROLES = ("user", "assistant")
+MAX_TRANSCRIPT_CHARS = 2000  # per transcript turn, when the spoken text is folded into the copilot message
 
 _FENCE = re.compile(r"```.*?```", re.S)
-_INLINE_CODE = re.compile(r"`([^`]*)`")
+_INLINE = re.compile(r"`([^`]*)`")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_BARE_URL = re.compile(r"https?://\S+")
+_URL = re.compile(r"https?://\S+")
 _EMPHASIS = re.compile(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1")
-_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
-_BULLET = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
-_QUOTE = re.compile(r"^\s*>\s?")
-_RULE = re.compile(r"^\s*([-*_]\s*){3,}$")
+_LINE_PREFIX = re.compile(r"^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+•]\s+|\d+[.)]\s+)")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
-_MONEY = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?")
-_END = ".!?…:;"
-_PT_STRONG = re.compile(r"[ãõç]|\b(?:você|vocês|não|obrigad[oa]|também|amanhã)\b", re.I)
-_PT_WEAK = re.compile(r"\b(?:o que|com os|com as|devo|acontece|aí|isso|hoje|quantos|quantas|tenho)\b", re.I)
-STT_RETRIES = 2
-
-
-def looks_portuguese(text: str) -> bool:
-    """Cheap guard: the provider sometimes answers Portuguese for short Spanish clips."""
-    t = (text or "").lower()
-    return bool(_PT_STRONG.search(t)) or len(set(m.group(0) for m in _PT_WEAK.finditer(t))) >= 2
-
-
-_ES_WORDS = frozenset("""que qué el la los las lo de del con para por hoy mañana ayer cuánto cuánta cuántos cuántas cuanto
-cuantos cuantas pedir pido debo debería es son hay está están estoy mi mis me se en un una unos unas y o pero cómo como
-cuál cuando cuándo dónde donde porque por qué sí no más menos tengo tiene vender vendí vendo pasa pasó tienda sucursal
-pedido pedidos producto productos merma ventas venta semana día días hola gracias favor quiero puedes dime""".split())
-_FOREIGN_WORDS = frozenset("""che oggi domani gli sono perché della questo quanti quante il cosa fare
-the what how today tomorrow should is are my order sell sold store you""".split())
-_ES_MARK = re.compile(r"[ñ¿¡]|[áéíóú]")
-_WORD = re.compile(r"[a-záéíóúüñãõçàèìòù]+", re.I)
-
-
-def looks_foreign(text: str) -> bool:
-    """True when a transcript asked for in Spanish reads as another language (the provider drifts to Portuguese or
-    Italian on short clips). Portuguese markers, foreign function words outnumbering Spanish ones, or a sentence of
-    four or more words with almost no Spanish evidence all count; one- or two-word utterances are trusted."""
-    t = (text or "").lower()
-    if looks_portuguese(t):
-        return True
-    words = _WORD.findall(t)
-    es = sum(w in _ES_WORDS for w in words) + (1 if _ES_MARK.search(t) else 0)
-    foreign = sum(w in _FOREIGN_WORDS for w in words)
-    if foreign and foreign >= es:
-        return True
-    return len(words) >= 4 and es == 0
-
-
-def _money(m: re.Match) -> str:
-    whole, cents = m.group(1).replace(",", ""), (m.group(2) or "")[1:3].ljust(2, "0")
-    return f"{whole} dólares" + (f" con {int(cents)} centavos" if m.group(2) and int(cents) else "")
-
-
-def speakable_text(markdown: str, limit: int = MAX_SPEAK_CHARS) -> str:
-    text = _FENCE.sub(" ", markdown or "")
-    lines: list[str] = []
-    for raw in text.splitlines():
-        if not raw.strip() or _RULE.match(raw) or _TABLE_SEP.match(raw):
-            continue
-        line = raw
-        if "|" in line and line.count("|") >= 2:
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            line = ", ".join(c for c in cells if c)
-        line = _QUOTE.sub("", _BULLET.sub("", _HEADING.sub("", line)))
-        line = _IMAGE.sub(r"\1", line)
-        line = _LINK.sub(r"\1", line)
-        line = _BARE_URL.sub("", line)
-        line = _INLINE_CODE.sub(r"\1", line)
-        for _ in range(2):  # nested emphasis such as **bold _and_ italic**
-            line = _EMPHASIS.sub(r"\2", line)
-        line = _MONEY.sub(_money, line).strip()
-        if line:
-            lines.append(line if line[-1] in _END else line + ".")
-    out = re.sub(r"\s+", " ", " ".join(lines)).strip()
-    return _cap(out, limit)
-
-
-def chunk_text(text: str, size: int = MAX_SPEAK_CHARS) -> list[str]:
-    """Split at sentence boundaries into pieces of at most `size` chars, in order."""
-    chunks, rest = [], text.strip()
-    while rest:
-        if len(rest) <= size:
-            chunks.append(rest)
-            break
-        piece = _cap(rest, size)
-        chunks.append(piece)
-        rest = rest[len(piece):].strip() if rest.startswith(piece) else rest[size:].strip()
-    return chunks
-
-
-def _strip_id3(mp3: bytes) -> bytes:
-    if mp3[:3] == b"ID3" and len(mp3) >= 10:
-        size = ((mp3[6] & 0x7F) << 21) | ((mp3[7] & 0x7F) << 14) | ((mp3[8] & 0x7F) << 7) | (mp3[9] & 0x7F)
-        return mp3[10 + size:]
-    return mp3
-
-
-def _cap(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    head = text[:limit]
-    cut = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
-    if cut >= limit * 0.4:
-        return head[:cut + 1]
-    space = head.rfind(" ")
-    return head[:space if space > 0 else limit].rstrip(" ,;:") + "."
+_END = ".!?…"
 
 
 class VoiceDesk:
-    """Wraps a VoiceService with the replay cache. `service=None` means voice is not configured."""
+    """Wraps a VoiceService: input checks, the public configuration and the delegation context. `service=None` means
+    voice is not configured, so every session request answers 503."""
 
-    def __init__(self, service: Any, voice_id: str, model: str, enabled: bool = True, cache_size: int = 64,
-                 max_chars: int = MAX_SPEAK_CHARS, max_total: int = MAX_TOTAL_CHARS) -> None:
-        self.service, self.voice_id, self.model = service, voice_id, model
+    def __init__(self, service: Any, model: str, enabled: bool = True, max_context_chars: int = MAX_CONTEXT_CHARS) -> None:
+        self.service, self.model = service, model
         self.enabled = bool(enabled and service is not None)
-        self.max_chars, self.max_total, self._size = max_chars, max_total, cache_size
-        self._cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
-        self._lock = threading.Lock()
+        self.max_context_chars = max_context_chars
 
     def config(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "stt": self.enabled, "tts": self.enabled, "voice_id": self.voice_id,
-                "max_seconds": MAX_SECONDS}
+        return {"enabled": self.enabled, "mode": "live", "model": self.model, "max_seconds": MAX_SECONDS}
 
-    def transcribe(self, audio: bytes, mime: str, language: str = "es") -> str:
-        return self.service.transcribe(audio, mime, language).strip()
+    def clip_context(self, context: str | None) -> str | None:
+        """The previous conversation, trimmed from the front: the most recent turns matter more."""
+        text = (context or "").strip()
+        return text[-self.max_context_chars:] if text else None
 
-    def transcribe_checked(self, audio: bytes, mime: str, language: str = "es") -> tuple[str, bool]:
-        """Returns (text, language_suspect). For Spanish, a result that reads as another language is retried up to
-        STT_RETRIES times."""
-        text = self.transcribe(audio, mime, language)
-        if not language.lower().startswith("es"):
-            return text, False
-        for _ in range(STT_RETRIES):
-            if not looks_foreign(text):
-                return text, False
-            text = self.transcribe(audio, mime, language)
-        return text, looks_foreign(text)
+    def session(self, sdp: str, context: str | None = None) -> str:
+        """Validate the browser's SDP offer and return the GPT-Live SDP answer (empty or oversized offers are a 400)."""
+        offer = (sdp or "").strip()
+        if not offer:
+            raise ValueError("the SDP offer is empty")
+        if len(offer) > MAX_SDP_BYTES:
+            raise ValueError(f"the SDP offer is too big (max {MAX_SDP_BYTES // 1024} KB)")
+        return self.service.connect(offer, self.clip_context(context))
 
-    def speak(self, text: str) -> bytes:
-        spoken = speakable_text(text, 10 ** 9)
-        if len(spoken) > self.max_total:
-            spoken = _cap(spoken, self.max_total - len(CLOSING)) + CLOSING
-        if not spoken:
-            raise ValueError("nothing to speak")
-        key = (self.voice_id, self.model, spoken)
-        with self._lock:
-            hit = self._cache.get(key)
-            if hit is not None:
-                self._cache.move_to_end(key)
-                return hit
-        chunks = chunk_text(spoken, self.max_chars)
-        if len(chunks) == 1:
-            audio = self.service.speak(chunks[0])
-        else:
-            with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(chunks))) as pool:
-                parts = list(pool.map(self.service.speak, chunks))  # in order; first failure propagates
-            audio = parts[0] + b"".join(_strip_id3(p) for p in parts[1:])
-        with self._lock:
-            self._cache[key] = audio
-            while len(self._cache) > self._size:
-                self._cache.popitem(last=False)
-        return audio
+
+def plain_text(markdown: str, limit: int = MAX_SPOKEN_CHARS) -> str:
+    """The model's reply as one plain paragraph: GPT-Live reads `content` aloud, so markdown would be pronounced."""
+    text = _FENCE.sub(" ", markdown or "")
+    lines: list[str] = []
+    for raw in text.splitlines():
+        if not raw.strip() or _TABLE_SEP.match(raw):
+            continue
+        line = raw
+        if line.count("|") >= 2:  # a table row reads as a list of cells
+            line = ", ".join(c.strip() for c in line.strip().strip("|").split("|") if c.strip())
+        line = _LINE_PREFIX.sub("", line)
+        line = _IMAGE.sub(r"\1", line)
+        line = _LINK.sub(r"\1", line)
+        line = _URL.sub("", line)
+        line = _INLINE.sub(r"\1", line)
+        for _ in range(2):  # nested emphasis such as **bold _and_ italic_**
+            line = _EMPHASIS.sub(r"\2", line)
+        line = line.strip()
+        if line:
+            lines.append(line if line[-1] in _END else line + ".")
+    out = re.sub(r"\s+", " ", " ".join(lines)).strip()
+    if len(out) <= limit:
+        return out
+    head = out[:limit]
+    cut = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
+    return head[:cut + 1] if cut >= limit * 0.4 else head.rstrip(" ,;:") + "."
+
+
+def delegation_prompt(transcript: list[dict[str, Any]], text: str) -> str:
+    """One copilot message from a delegation: the spoken conversation so far, then what is asked now."""
+    lines = []
+    for turn in transcript or []:
+        said = str(turn.get("text") or "").strip()
+        if not said:
+            continue
+        role = turn.get("role") if turn.get("role") in ROLES else "user"
+        lines.append(f"{'Gerente' if role == 'user' else 'Copiloto'}: {said[:MAX_TRANSCRIPT_CHARS]}")
+    ask = (text or "").strip()
+    if not ask:
+        ask = "Responde a lo último que dije."
+    if not lines:
+        return ask
+    return "\n".join([*lines, f"Gerente: {ask}",
+                      "Responde en español, en una o dos frases cortas y sin markdown."])
+
+
+class CopilotTurn:
+    """One copilot turn, the same seam the text chat uses: `AskAgent` sends the message to Agent-Core through the
+    case's conversation and `GetTurn` returns the normalized, sanitized reply. A failed or late turn is reported as
+    such: the voice bridge answers with `DELEGATION_FAILED` instead of inventing an answer."""
+
+    def __init__(self, cases: Any, core: Any, tracker: Any = None, clock: Any = None, turns: Any = None,
+                 timeout_s: float = 600.0, grace_s: float = 120.0, poll_s: float = 0.2) -> None:
+        self.cases, self.core, self.tracker, self.clock, self.turns = cases, core, tracker, clock, turns
+        self.timeout_s, self.grace_s, self.poll_s = timeout_s, grace_s, poll_s
+
+    def ask(self, text: str, case_id: str | None = None) -> str:
+        """The copilot's answer to `text`, as plain text; `""` when the turn did not finish."""
+        from . import AskAgent, GetTurn, _case
+        if case_id is None:
+            live = [k for k in self.cases.list() if not k.archived and not k.issue_key]
+            if not live:
+                return ""
+            case_id = max(live, key=lambda k: k.created_at).case_id
+        _case(self.cases, case_id)  # 404s before a turn is started for an unknown case
+        turn_id = AskAgent(self.cases, self.core, self.tracker, self.clock, self.turns).execute(case_id, text, voice=True)
+        getter = GetTurn(self.cases, self.core, self.tracker, self.clock, self.timeout_s, self.grace_s, self.turns)
+        deadline = time.monotonic() + self.timeout_s
+        while True:
+            out = getter.execute(case_id, turn_id)
+            if out.get("status") == "done":
+                reply = out.get("reply")
+                return reply if isinstance(reply, str) else ""
+            if out.get("status") == "failed" or time.monotonic() >= deadline:
+                return ""
+            time.sleep(self.poll_s)
+
+
+class LiveDelegation:
+    """Answers one `session.delegation.created`: runs a copilot turn and returns the spoken-friendly text the browser
+    appends with `session.commentary.append`."""
+
+    def __init__(self, copilot: Any, limit: int = MAX_SPOKEN_CHARS) -> None:
+        self.copilot, self.limit = copilot, limit
+
+    def execute(self, delegation_id: str, transcript: list[dict[str, Any]], text: str,
+                case_id: str | None = None) -> dict[str, Any]:
+        delegation_id = (delegation_id or "").strip()
+        if not delegation_id:
+            raise ValueError("delegation_id is required")
+        answer = ""
+        try:
+            answer = self.copilot.ask(delegation_prompt(transcript, text), case_id)
+        except Exception:  # noqa: BLE001 - the voice bridge must answer: the session is waiting for a comment
+            answer = ""
+        return {"delegation_id": delegation_id, "content": plain_text(answer, self.limit) or DELEGATION_FAILED}

@@ -93,8 +93,12 @@ services:
       COMMAND_CODE_MODEL: ${COMMAND_CODE_MODEL:-deepseek/deepseek-v4.1-flash}
       # Voice: OpenAI GPT-Live. The backend only mints the session; the browser speaks and listens over WebRTC,
       # so this key is server-side and reasoning is delegated back to the backend.
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Deliberately NOT named OPENAI_API_KEY: the core service above uses that name for the Command Code key.
+      GLAZED_VOICE: ${GLAZED_VOICE:-true}
+      GLAZED_LIVE_API_KEY: ${GLAZED_LIVE_API_KEY:-}
+      GLAZED_LIVE_API_BASE: ${GLAZED_LIVE_API_BASE:-https://api.openai.com}
       GLAZED_LIVE_MODEL: ${GLAZED_LIVE_MODEL:-gpt-live-1.1}
+      GLAZED_LIVE_INSTRUCTIONS: ${GLAZED_LIVE_INSTRUCTIONS:-}
       # Login. GLAZED_AUTH_REQUIRED keeps its repository default (false = open /api/v1) because this profile
       # carries env over unchanged; a public install must set it to true in Coolify (docs/deploy-coolify.md).
       GLAZED_AUTH_REQUIRED: ${GLAZED_AUTH_REQUIRED:-false}

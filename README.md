@@ -17,10 +17,10 @@ and proposes, and each proposal waits for the manager's approval.
    |  /api/v1
  backend (FastAPI, hexagonal) ---------- DuckDB  data/clean/glazed.duckdb   (all metrics, read-only)
    |        |       |                     Parquet data/forecast/out/forecast.parquet (glm_poisson forecast)
-   |        |       +-- MiniMax (voice STT/TTS, intent classifier)
+   |        |       +-- Command Code (intent classifier) · OpenAI GPT-Live (voice sessions)
    |        +---------- Postgres 16 (cases, proposals, users)       <- db
    |  REST
- core + core-peer-worker (Agent-Core, vertical "glazed") -- MiniMax LLM
+ core + core-peer-worker (Agent-Core, vertical "glazed") -- Command Code: DeepSeek V4.1 Flash
    |  tools call back /internal/v1/*  (the agent never invents a number)
  backend
 
@@ -41,8 +41,8 @@ and proposes, and each proposal waits for the manager's approval.
 ## Prerequisites
 
 Docker with Compose v2.24 or newer, `make`, `git`, and about 4 GB of free RAM for the stack plus 3 GB while `make data`
-runs. A MiniMax API key. For development and tests also Python 3.12+ and Node 22.
-No license file is shipped with this repository.
+runs. A Command Code API key (LLM, and the intent classifier) and an OpenAI API key (voice). For development and
+tests also Python 3.12+ and Node 22. See the MIT `LICENSE`.
 
 ## Quick start on a new server
 
@@ -54,11 +54,20 @@ make data                              # builds data/clean/glazed.duckdb and dat
 make up                                # builds and starts db, backend, core, core-peer-worker, web
 ```
 
+No raw dataset? The organizers' dataset submodule no longer exists upstream, so `make data` cannot run from a
+fresh clone. `sh data/build_fixture.sh` (or `make data-fixture`) builds `data/clean/glazed.duckdb` from the
+versioned `data/etl/tests/fixtures/raw_min` CSVs instead. That dataset is tiny: it validates the deployment, not
+the product (see `data/README.md`).
+
+Deploying on Coolify instead of a bare server behind Traefik? Use `infra/docker-compose.coolify.yml` and follow
+`docs/deploy-coolify.md`.
+
 Fill in `.env` (every variable is documented in `.env.example`):
 
 | Variable | Needed for |
 |---|---|
-| `MINIMAX_API_KEY` | required: Agent-Core LLM, voice, intent classifier |
+| `COMMAND_CODE_API_KEY` | required: Agent-Core reasoning and the intent classifier (`deepseek/deepseek-v4.1-flash`) |
+| `GLAZED_LIVE_API_KEY` | optional: OpenAI GPT-Live voice; without it voice reports itself disabled |
 | `POSTGRES_PASSWORD` | set a real one before the first `make up` (it is baked into the volume) |
 | `GLAZED_SESSION_SECRET` | required with `GLAZED_AUTH_REQUIRED=true` (`openssl rand -hex 32`) |
 | `GLAZED_PUBLIC_HOST`, `TRAEFIK_NETWORK` | Traefik routing (below) |
@@ -106,10 +115,18 @@ passwordless user picker for demos; never enable it on a real deployment.
 
 ### Voice
 
-Push-to-talk speech-to-text and text-to-speech go through the backend to MiniMax (`MINIMAX_API_KEY`), so the key never
-reaches the browser. Defaults: voice `Spanish_Intonategirl`, model `speech-2.8-hd`, STT `asr-1.0`
-(`GLAZED_TTS_VOICE`, `GLAZED_TTS_MODEL`, `GLAZED_STT_MODEL`). `GLAZED_VOICE=false` disables it. Microphone capture in
-the browser requires HTTPS (or `localhost`).
+Voice is an OpenAI **GPT-Live** realtime session (`gpt-live-1.1`). The browser captures the microphone and speaks
+over WebRTC; the backend exchanges the SDP offer for an answer and mints the session, so the key never reaches the
+browser. GPT-Live owns the conversation while every factual question is *delegated* back to the backend
+(`delegation: {type: "client"}`), which runs the same copilot turn the text chat uses — the agent proposes, the
+backend computes, and no number is ever invented on the voice path.
+
+`GLAZED_LIVE_API_KEY` is required; without it `GET /api/v1/voice/config` reports voice disabled and every voice
+route answers 503. The key deliberately has its own name (not `OPENAI_API_KEY`) because the Agent-Core service of
+the same stack carries the Command Code credential under the OpenAI-compatible variables litellm resolves.
+Optional: `GLAZED_LIVE_API_BASE` (`https://api.openai.com`), `GLAZED_LIVE_MODEL` (`gpt-live-1.1`),
+`GLAZED_LIVE_INSTRUCTIONS` (the conversation prompt; empty uses the built-in Spanish default). `GLAZED_VOICE=false`
+disables voice. Microphone capture in the browser requires HTTPS (or `localhost`).
 
 ## Makefile
 

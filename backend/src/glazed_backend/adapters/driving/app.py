@@ -54,7 +54,8 @@ class Container:
     sessions: Any = None  # SessionTokens; a random-secret instance is built when not given
     hasher: Any = field(default_factory=PasswordHasher)
     login_throttle: Any = field(default_factory=LoginThrottle)
-    voice: Any = None  # VoiceDesk (STT/TTS for the chat); None -> voice routes answer 503
+    voice: Any = None  # VoiceDesk (GPT-Live realtime session and its delegation bridge); None -> voice routes answer 503
+    copilot: Any = None  # CopilotTurn: the text-chat seam, reused by the voice delegation bridge
 
 
 DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -169,21 +170,33 @@ def _with_auth(c: Container, env: dict[str, str]) -> Container:
     c.sessions = SessionTokens.from_env(env)
     ensure_admin(c.users, c.hasher, env)
     c.voice = build_voice(env)
+    c.copilot = c.copilot or build_copilot(c)
     return c
 
 
 def build_voice(env: dict[str, str]) -> Any:
-    """Voice needs MINIMAX_API_KEY; GLAZED_VOICE=false switches it off. Without a key the desk is None (routes answer 503)."""
+    """Voice is the OpenAI GPT-Live realtime session: it needs GLAZED_LIVE_API_KEY, and GLAZED_VOICE=false switches
+    it off. Without a key the desk is None, so every voice route answers 503.
+
+    The key has its own namespace on purpose: the Agent-Core service of the same deployment carries the Command Code
+    credential under the OpenAI-compatible variable names litellm resolves, so voice must not share them."""
     from ...application.voice import VoiceDesk
-    from ..driven.minimax_voice import DEFAULT_STT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_VOICE, MiniMaxVoice
-    key = env.get("MINIMAX_API_KEY", "")
-    voice_id = env.get("GLAZED_TTS_VOICE") or DEFAULT_VOICE
-    model = env.get("GLAZED_TTS_MODEL") or DEFAULT_TTS_MODEL
+    from ..driven.live_voice import DEFAULT_INSTRUCTIONS, DEFAULT_MODEL, LiveVoiceSession
+    key = env.get("GLAZED_LIVE_API_KEY", "")
+    base = env.get("GLAZED_LIVE_API_BASE") or "https://api.openai.com"
+    model = env.get("GLAZED_LIVE_MODEL") or DEFAULT_MODEL
+    instructions = env.get("GLAZED_LIVE_INSTRUCTIONS") or DEFAULT_INSTRUCTIONS
+    enabled = env.get("GLAZED_VOICE", "true").strip().lower() not in ("0", "false", "no", "off")
     if not key:
-        return VoiceDesk(None, voice_id, model, enabled=False)
-    svc = MiniMaxVoice(key, voice_id, model, env.get("GLAZED_STT_MODEL") or DEFAULT_STT_MODEL,
-                       env.get("MINIMAX_API_BASE", "https://api.minimax.io/v1"))
-    return VoiceDesk(svc, voice_id, model, enabled=env.get("GLAZED_VOICE", "true").strip().lower() not in ("0", "false", "no", "off"))
+        return VoiceDesk(None, model, enabled=False)
+    return VoiceDesk(LiveVoiceSession(key, base, model, instructions), model, enabled=enabled)
+
+
+def build_copilot(c: Container) -> Any:
+    """The text chat's turn: the same AskAgent/GetTurn pair /api/v1/cases/{id}/messages uses, so the voice bridge can
+    never grow a second reasoning path."""
+    from ...application.voice import CopilotTurn
+    return CopilotTurn(c.cases, c.core, c.turn_tracker, c.clock, c.turns, c.turn_timeout_s)
 
 
 def build_forecasters(env: dict[str, str]) -> list[Any]:
