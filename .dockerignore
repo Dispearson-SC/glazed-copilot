@@ -1,0 +1,24 @@
+# Build context of infra/web/Dockerfile (context: the repository root). That image copies only frontend/ and
+# infra/web/nginx.conf, so everything else stays out of the context.
+#
+# node_modules is the important one: the Dockerfile runs `npm ci` on Linux and then `COPY frontend/ ./`, so a
+# host node_modules (built on Windows or macOS, with that platform's native binaries) would overwrite the Linux
+# modules and break the build.
+**/node_modules
+frontend/dist
+**/.deps
+**/__pycache__
+.git
+.atl
+odd
+agent-core
+vendor
+backend
+cli
+data
+docs
+
+# Never send credentials into a build context.
+**/.env
+**/.env.*
+!**/.env.example

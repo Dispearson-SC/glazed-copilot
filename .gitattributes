@@ -1,0 +1,8 @@
+# Files that run or are read inside Linux containers keep LF, even in a Windows checkout with core.autocrlf=true.
+# data-build executes data/*.sh with `sh`, and dash rejects CRLF at the first `set -eu`.
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+*.conf      text eol=lf
+*.sql       text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf

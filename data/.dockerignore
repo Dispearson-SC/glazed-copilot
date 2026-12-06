@@ -1,0 +1,8 @@
+# data/Dockerfile copies only requirements.txt; the sources and outputs are bind-mounted at run time, which this
+# file does not affect. Keeping the generated data and local environments out makes the build context tiny.
+clean
+forecast/out
+.deps
+.venv
+**/__pycache__
+**/.pytest_cache

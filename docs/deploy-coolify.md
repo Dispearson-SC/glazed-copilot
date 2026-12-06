@@ -127,6 +127,20 @@ Known limitation of this profile: the backend's database role `glazed_app` is cr
 matches. It is not a Coolify secret today. The `db` service publishes no host port, so only containers on the stack
 network can reach it, but rotating it means editing both files — do that on a real deployment.
 
+## Try the Coolify profile on a workstation first
+
+The same compose file runs locally with any Docker engine (Docker Desktop, or a WSL2 runtime such as Kiri). Coolify
+owns routing and TLS, so the profile publishes no port; `infra/docker-compose.coolify.local.yml` adds one:
+
+```sh
+docker compose -f infra/docker-compose.coolify.yml -f infra/docker-compose.coolify.local.yml \
+  --env-file .env up -d --build
+```
+
+Open `http://localhost:8080` (`GLAZED_WEB_PORT`). Over plain HTTP set `GLAZED_COOKIE_SECURE=false` in `.env`.
+Agent-Core runs a preflight before it serves: without `COMMAND_CODE_API_KEY` the `core` container exits with
+`[FAIL] OPENAI_API_KEY missing`. That is intended — it refuses to start rather than fail on the first turn.
+
 ## 4. Domain and TLS
 
 - Open the **`web`** service in the Coolify UI and set its domain (e.g. `https://glazed.example.com`). That is the only

@@ -1,0 +1,8 @@
+# backend/Dockerfile copies only pyproject.toml and src/; the local dev dependencies and caches stay out.
+.deps
+**/__pycache__
+.pytest_cache
+**/*.egg-info
+tests
+**/.env
+**/.env.*

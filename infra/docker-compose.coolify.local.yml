@@ -1,0 +1,11 @@
+# Local test of the Coolify profile. Coolify owns routing and TLS, so infra/docker-compose.coolify.yml publishes no
+# port; this override publishes the web on the host so the stack can be tried on a workstation:
+#
+#   docker compose -f infra/docker-compose.coolify.yml -f infra/docker-compose.coolify.local.yml \
+#     --env-file .env up -d --build
+#
+# Then open http://localhost:${GLAZED_WEB_PORT:-8080}. Plain HTTP: set GLAZED_COOKIE_SECURE=false in .env.
+services:
+  web:
+    ports:
+      - "${GLAZED_WEB_PORT:-8080}:80"
