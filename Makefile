@@ -27,9 +27,12 @@ frontend-test:
 api:
 	cd backend && PYTHONPATH=.deps:src $(PY) -m uvicorn glazed_backend.adapters.driving.app:create_app_from_env --factory --port 8100
 
-# Fetch the git submodules (agent-core/ and vendor/dataset-road2tech/) when the repo was cloned without --recursive.
+# Fetch the git submodules the build needs. vendor/dataset-road2tech no longer exists upstream (its repository
+# returns 404), so that failure is tolerated instead of blocking every target that depends on it; when the raw
+# dataset is unavailable, `make data-fixture` builds the derived data from the versioned test fixtures instead.
 submodules:
-	git submodule update --init --recursive
+	git submodule update --init agent-core
+	-git submodule update --init vendor/dataset-road2tech
 
 # Build the derived data (data/clean/*.parquet, glazed.duckdb, data/forecast/out/forecast.parquet) from the raw CSVs
 # in a one-shot python:3.12 container. Takes a few minutes and ~3 GB of RAM (limit: DATA_BUILD_MEM, default 6g).
@@ -38,6 +41,11 @@ data: submodules
 # Same without Docker: needs `pip install -r data/requirements.txt` (use PY=/path/to/venv/bin/python).
 data-local: submodules
 	PY=$(PY) sh data/build.sh
+
+# Derived data from the versioned raw_min fixtures, for when the raw dataset is not available: enough to boot the
+# stack and validate a deployment, with toy numbers. See data/README.md.
+data-fixture:
+	sh data/build_fixture.sh
 
 # Whole stack: Postgres, backend, Agent-Core and its peer worker. Needs .env (see .env.example).
 up:
