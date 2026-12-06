@@ -1,0 +1,172 @@
+name: glazed-copilot
+
+# Coolify Docker Compose resource. Point the resource at this file and set the base directory to the
+# repository root; Coolify clones the repository, builds these images and owns the reverse proxy + TLS.
+# See docs/deploy-coolify.md.
+#
+# Why this file exists instead of infra/docker-compose.yml: that stack assumes a Traefik that the host owns
+# (external `traefik` network, router/middleware labels, 127.0.0.1 host ports) and bind-mounts build artifacts
+# (`../data/clean`, `../vendor/dataset-road2tech`) that do not exist after a fresh clone -- the dataset
+# submodule's upstream is gone. Here the reverse proxy is Coolify's, nothing is published on a host port,
+# and the derived data lives in a named volume that `data-build` fills from the versioned raw_min fixtures.
+#
+# Secrets are never written in this file: every credential is a ${VAR:-} reference that Coolify supplies
+# as an environment variable (see docs/deploy-coolify.md for the list).
+
+x-core: &core
+  build:
+    context: ../agent-core/Core        # git submodule: must be cloned or this build fails
+    dockerfile: ../../infra/core/Dockerfile
+  restart: unless-stopped
+  environment: &core-env
+    # Agent-Core creates and migrates its own app and DBOS databases through the admin URL.
+    AGENT_CORE_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-change-me}@db:5432/agent_core
+    AGENT_CORE_ADMIN_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-change-me}@db:5432/postgres
+    AGENT_CORE_HTTP_HOST: 0.0.0.0
+    AGENT_CORE_HTTP_PORT: "8000"
+    # The LLM provider is Command Code (OpenAI-compatible), so litellm resolves its `openai/` profile prefix
+    # from OPENAI_*: the single Command Code key travels under two names, OPENAI_API_KEY here and
+    # COMMAND_CODE_API_KEY in the backend. infra/core/Dockerfile pins the profile model at build time.
+    OPENAI_API_BASE: ${COMMAND_CODE_API_BASE:-https://api.commandcode.ai/provider/v1}
+    OPENAI_API_KEY: ${COMMAND_CODE_API_KEY:-}
+    GLAZED_BACKEND_URL: http://backend:8080   # where the Glazed tools call the internal API
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - glazed_pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-glazed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  # One-shot: fills the glazed_data volume from the versioned raw_min fixtures on every deploy, because a fresh
+  # clone has no data/clean/ and the raw dataset submodule no longer exists. Runs before the backend starts.
+  # data/Dockerfile copies only requirements.txt -- the scripts live in the bind-mounted source tree -- and the
+  # scratch file build_fixture.sh creates goes to /tmp inside the container (the image sets PYTHONDONTWRITEBYTECODE=1),
+  # so the read-only source mount stays untouched and every write lands in the volume.
+  data-build:
+    build:
+      context: ../data
+    command: ["sh", "build_fixture.sh"]
+    restart: "no"
+    mem_limit: ${DATA_BUILD_MEM:-6g}
+    volumes:
+      - ../data:/work/data:ro                                          # build.sh + etl/ + forecast/ (fresh each deploy)
+      - ../data/etl/tests/fixtures/raw_min:/raw:ro                     # the 14 versioned CSVs (S5)
+      - glazed_data:/out                                               # read-write: glazed.duckdb + forecast.parquet
+    environment:
+      RAW: /raw
+      CLEAN: /out
+      FC_OUT: /out
+
+  backend:
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      data-build:
+        condition: service_completed_successfully   # GLAZED_DUCKDB_PATH must exist or build_container raises
+    environment:
+      GLAZED_STORAGE: postgres
+      GLAZED_DATABASE_URL: postgresql://glazed_app:glazed_dev@db:5432/glazed_app
+      GLAZED_DUCKDB_PATH: /data/glazed.duckdb
+      GLAZED_RAW_PATH: /raw            # the mounted fixtures; absent sales_daily.csv degrades alert 9, never crashes
+      GLAZED_CORE_URL: http://core:8000
+      # Same-origin through nginx, so CORS is not needed; left empty (the backend then falls back to its
+      # localhost:5173 dev list, which a browser on the public domain never matches -- no wildcard is issued).
+      GLAZED_CORS_ORIGINS: ${GLAZED_CORS_ORIGINS:-}
+      BACKBOARD_API_KEY: ${BACKBOARD_API_KEY:-}
+      # LLM intent classifier (Command Code / DeepSeek V4.1 Flash).
+      COMMAND_CODE_API_KEY: ${COMMAND_CODE_API_KEY:-}
+      COMMAND_CODE_API_BASE: ${COMMAND_CODE_API_BASE:-https://api.commandcode.ai/provider/v1}
+      COMMAND_CODE_MODEL: ${COMMAND_CODE_MODEL:-deepseek/deepseek-v4.1-flash}
+      # Voice: OpenAI GPT-Live. The backend only mints the session; the browser speaks and listens over WebRTC,
+      # so this key is server-side and reasoning is delegated back to the backend.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GLAZED_LIVE_MODEL: ${GLAZED_LIVE_MODEL:-gpt-live-1.1}
+      # Login. GLAZED_AUTH_REQUIRED keeps its repository default (false = open /api/v1) because this profile
+      # carries env over unchanged; a public install must set it to true in Coolify (docs/deploy-coolify.md).
+      GLAZED_AUTH_REQUIRED: ${GLAZED_AUTH_REQUIRED:-false}
+      # Demo only: passwordless user picker. Never enable on a real deployment.
+      GLAZED_DEMO_LOGIN: ${GLAZED_DEMO_LOGIN:-false}
+      # order policy: margin (default) | waste_aware (waste penalty + promotions priced from history)
+      GLAZED_ORDER_POLICY: ${GLAZED_ORDER_POLICY:-margin}
+      GLAZED_WASTE_PENALTY: ${GLAZED_WASTE_PENALTY:-0}
+      GLAZED_SERVICE_CAP: ${GLAZED_SERVICE_CAP:-}
+      GLAZED_PROMO_SUGGESTIONS: ${GLAZED_PROMO_SUGGESTIONS:-true}
+      # Coolify terminates TLS, so the session cookie must carry Secure.
+      GLAZED_COOKIE_SECURE: ${GLAZED_COOKIE_SECURE:-true}
+      GLAZED_SESSION_SECRET: ${GLAZED_SESSION_SECRET:-}
+      GLAZED_ADMIN_EMAIL: ${GLAZED_ADMIN_EMAIL:-}
+      GLAZED_ADMIN_PASSWORD: ${GLAZED_ADMIN_PASSWORD:-}
+      # Holdout forecast (Parquet) written by data-build into the same volume. Absent file -> weekday baseline.
+      GLAZED_FORECAST_PATH: ${GLAZED_FORECAST_PATH:-/forecast/forecast.parquet}
+    volumes:
+      - glazed_data:/data:ro        # glazed.duckdb + Parquet tables, produced by data-build
+      - glazed_data:/forecast:ro    # forecast.parquet at the volume root
+      - ../data/etl/tests/fixtures/raw_min:/raw:ro   # GLAZED_RAW_PATH
+    healthcheck:
+      # python:3.12-slim ships no curl; this is the same interpreter the service runs. urlopen raises on a
+      # non-2xx response, so the check fails on 500 too. Route: public_api.py::health (open router, /api/v1).
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s   # the container migrates the Postgres schema, warms briefings and dials Agent-Core
+
+  core:
+    <<: *core
+    command: ["python", "-m", "agent_core", "serve"]
+    environment: *core-env
+    healthcheck:
+      # The core image is python:3.12-slim: no curl, so a plain TCP connect to the HTTP port.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  core-peer-worker:
+    <<: *core
+    command: ["python", "-m", "agent_core", "peer-worker"]
+    environment: *core-env
+    depends_on:
+      db:
+        condition: service_healthy
+      core:
+        condition: service_healthy   # the core serve process creates and migrates the databases first
+
+  # Public web (PWA build + /api proxy). Coolify's proxy reaches it on the stack network at port 80.
+  # No proxy labels and no external network: Coolify injects both from the UI.
+  web:
+    build:
+      context: ..
+      dockerfile: infra/web/Dockerfile
+      args:
+        VITE_DEFAULT_SIM_TODAY: ${VITE_DEFAULT_SIM_TODAY:-}   # build-time: date the demo clock opens on
+    restart: unless-stopped
+    depends_on:
+      - backend
+    expose:
+      - "80"
+    healthcheck:
+      # nginx:1.27-alpine has no curl; the Alpine base ships BusyBox wget, which fetches the SPA shell.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/index.html || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  glazed_pgdata:
+  glazed_data:
