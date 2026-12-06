@@ -14,6 +14,7 @@ data/clean/*.parquet --forecast run--> data/forecast/out/forecast.parquet (+ met
 | `forecast/forecast/` | holdout forecast job. Trains on the first 80% of the span and scores the rest with three models (`glm_poisson`, `ma28_weekday`, `seasonal_naive`); the backend reads only `glm_poisson` (`GLAZED_FORECAST_MODEL`). |
 | `docs/` | `data_quality.md` (what the ETL fixes or flags) and `analisis_estado.md` (baseline analysis seeded into the experience memory). |
 | `build.sh` | runs both stages; used by the `data-build` container and by `make data-local`. |
+| `build_fixture.sh` | same two stages on the `etl/tests/fixtures/raw_min` CSVs, no dataset needed (see *Fixture build*). |
 
 ## Build
 
@@ -24,6 +25,31 @@ make data-local    # same without Docker: pip install -r data/requirements.txt f
 
 Expect a few minutes (ETL about 12 s, forecast about 3.5 min) and about 3 GB of RAM.
 The ETL exits non-zero if a validation check fails; the forecast exits non-zero if its no-leakage check fails.
+
+## Fixture build (no raw dataset needed)
+
+The upstream dataset submodule is gone, so a fresh clone cannot run `make data`. To still get
+working artifacts — the backend refuses to start without `clean/glazed.duckdb` — build from the
+minimal fixtures the ETL tests use:
+
+```sh
+pip install -r data/requirements.txt          # or PY=/path/to/venv/bin/python
+sh data/build_fixture.sh                      # from the repository root
+```
+
+`build_fixture.sh` is a thin wrapper over `build.sh`: raw CSVs default to `etl/tests/fixtures/raw_min`
+(14 CSVs, one site, one store, two SKUs, January 2026) and the outputs default to `data/clean` and
+`data/forecast/out`, where the backend and `infra/docker-compose.yml` already look for them.
+Override with `RAW`, `CLEAN`, `FC_OUT` and `PY` environment variables.
+
+The fixture is 31 days, so the forecast stage's no-leakage check cannot pass on it. The check is a
+real invariant and is neither weakened nor faked: the script attempts the stage, reports it as
+skipped when it fails, and exits 0 as long as this run produced `data/clean/glazed.duckdb`. Without
+`forecast.parquet` the backend falls back to its weekday baseline — supported and acceptable.
+
+These are toy numbers: the fixture build exists to validate a deploy (DuckDB opens, the API starts,
+the UI renders), never for the real demo. Once a raw dataset is available, `make data` is the real
+path and produces the real artifacts.
 
 ## Tests
 
