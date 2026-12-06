@@ -181,6 +181,27 @@ def test_internal_classify_endpoint_returns_label_confidence_model_calibrated():
     assert client.post("/internal/v1/classify", json={"kind": "deviation_cause", "text": "x"}).json()["label"] == "no_match"
 
 
+def test_wiring_defaults_match_the_adapter_constants():
+    """The composition root and the adapter each carry the provider defaults; if those drift apart the deployed
+    stack classifies with one model and reasons with another, and nothing else would notice."""
+    from glazed_backend.adapters.driven import classifiers
+    from glazed_backend.adapters.driving.app import build_classifier
+
+    fb = build_classifier({"COMMAND_CODE_API_KEY": "k"}).adapters[0]
+    assert (fb.base_url, fb.model) == (classifiers.COMMAND_CODE_BASE, classifiers.COMMAND_CODE_MODEL)
+    assert (classifiers.COMMAND_CODE_BASE, classifiers.COMMAND_CODE_MODEL) == (
+        "https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash")
+
+
+def test_a_missing_command_code_key_degrades_loudly_not_silently():
+    """No credential must read as no classifier that says what to set, never as a plausible label."""
+    from glazed_backend.adapters.driving.app import build_classifier
+
+    r = build_classifier({}).classify("rejection_reason", "es caro")
+    assert (r.label, r.model, r.adapter) == ("needs_review", "none", "none")
+    assert "no classifier configured" in r.warning
+
+
 @pytest.fixture
 def w():
     class W: ...
