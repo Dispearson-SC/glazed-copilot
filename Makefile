@@ -1,6 +1,6 @@
 .PHONY: deps test backend-test cli-test etl-test frontend-test api up down data data-local load-data seed-memory cli submodules
 PY ?= python3
-# Always an absolute --env-file: compose reads .env from infra/ otherwise and MINIMAX_API ends up empty.
+# Always an absolute --env-file: compose reads .env from infra/ otherwise and COMMAND_CODE_API_KEY ends up empty.
 COMPOSE = docker compose -f $(CURDIR)/infra/docker-compose.yml $(if $(wildcard $(CURDIR)/.env),--env-file $(CURDIR)/.env,$(warning .env missing: secrets will be empty))
 API_URL ?= http://localhost:8100
 # Optional: LOCAL=1 adds infra/docker-compose.local.yml (no Traefik; web published on GLAZED_WEB_PORT).

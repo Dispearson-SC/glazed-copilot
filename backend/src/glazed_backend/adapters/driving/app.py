@@ -200,15 +200,16 @@ def build_forecasters(env: dict[str, str]) -> list[Any]:
 
 
 def build_classifier(env: dict[str, str], assistants: Any = None) -> Any:
-    """Jev through Backboard first (account access is unverified), then the MiniMax fallback. A missing key only
+    """Jev through Backboard first (account access is unverified), then the Command Code fallback. A missing key only
     removes its adapter; with none configured every answer is the escape label."""
     from ..driven.classifiers import BackboardSystemOne, ChainClassifier, LLMFallback
     adapters: list[Any] = []
     if env.get("BACKBOARD_API_KEY"):
         adapters.append(BackboardSystemOne(env["BACKBOARD_API_KEY"], assistants=assistants))
-    if env.get("MINIMAX_API_KEY"):
-        adapters.append(LLMFallback(env["MINIMAX_API_KEY"], env.get("MINIMAX_API_BASE", "https://api.minimax.io/v1"),
-                                    env.get("MINIMAX_CLASSIFIER_MODEL", "MiniMax-M3.1-flash-preview")))
+    if env.get("COMMAND_CODE_API_KEY"):
+        adapters.append(LLMFallback(env["COMMAND_CODE_API_KEY"],
+                                    env.get("COMMAND_CODE_API_BASE", "https://api.commandcode.ai/provider/v1"),
+                                    env.get("COMMAND_CODE_MODEL", "deepseek/deepseek-v4.1-flash")))
     return ChainClassifier(adapters)
 
 

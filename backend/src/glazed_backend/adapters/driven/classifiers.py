@@ -1,4 +1,4 @@
-"""Adapters for TextClassifierPort: Jev through Backboard System One, an LLM fallback (MiniMax, OpenAI-compatible
+"""Adapters for TextClassifierPort: Jev through Backboard System One, an LLM fallback (Command Code, OpenAI-compatible
 HTTP) and a deterministic keyword fake for tests. Keys are never logged or put in error messages."""
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import httpx
 from ...ports.classifier import (DESCRIPTIONS, MIN_CONFIDENCE, Classification, ClassifierError, escape_label, labels_for)
 
 JEV_MODEL = "jev-1.13.0"
-MINIMAX_BASE = "https://api.minimax.io/v1"
-MINIMAX_MODEL = "MiniMax-M3.1-flash-preview"
+COMMAND_CODE_BASE = "https://api.commandcode.ai/provider/v1"
+COMMAND_CODE_MODEL = "deepseek/deepseek-v4.1-flash"
 
 
 def _clamp(kind: str, label: Any, confidence: float, model: str, calibrated: bool, adapter: str) -> Classification:
@@ -124,9 +124,9 @@ class BackboardSystemOne:
 
 
 class LLMFallback:
-    """MiniMax through an OpenAI-compatible chat completion with a strict JSON answer. Never calibrated."""
+    """Command Code through an OpenAI-compatible chat completion with a strict JSON answer. Never calibrated."""
 
-    def __init__(self, api_key: str, base_url: str = MINIMAX_BASE, model: str = MINIMAX_MODEL,
+    def __init__(self, api_key: str, base_url: str = COMMAND_CODE_BASE, model: str = COMMAND_CODE_MODEL,
                  transport: httpx.BaseTransport | None = None, timeout: float = 30.0) -> None:
         self.api_key, self.base_url, self.model = api_key, base_url.rstrip("/"), model
         self._transport, self._timeout = transport, timeout
@@ -134,7 +134,7 @@ class LLMFallback:
     def classify(self, kind: str, text: str) -> Classification:
         labels = labels_for(kind)
         if not self.api_key:
-            raise ClassifierError("MINIMAX_API_KEY missing")
+            raise ClassifierError("COMMAND_CODE_API_KEY missing")
         system = ("You classify a store manager's free text into exactly one label. Labels: "
                   + "; ".join(f"{l} = {DESCRIPTIONS[l]}" for l in labels)
                   + f'. If unsure answer "{escape_label(kind)}". Reply with JSON only: {{"label": "<label>", "confidence": <0-1>}}')
@@ -144,19 +144,19 @@ class LLMFallback:
                               json={"model": self.model, "temperature": 0,
                                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]})
             if r.status_code >= 400:
-                raise ClassifierError(f"MiniMax HTTP {r.status_code}")
+                raise ClassifierError(f"Command Code HTTP {r.status_code}")
             content = r.json()["choices"][0]["message"]["content"]
         except ClassifierError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ClassifierError(f"MiniMax request failed: {type(exc).__name__}") from exc
+            raise ClassifierError(f"Command Code request failed: {type(exc).__name__}") from exc
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
         m = re.search(r"\{.*\}", content, flags=re.S)
         try:
             data = json.loads(m.group(0)) if m else None
             label, conf = data["label"], float(data.get("confidence", 0.5))
         except Exception as exc:  # noqa: BLE001
-            raise ClassifierError("MiniMax answer is not the strict JSON format") from exc
+            raise ClassifierError("Command Code answer is not the strict JSON format") from exc
         return _clamp(kind, label, conf, self.model, False, "llm_fallback")
 
 

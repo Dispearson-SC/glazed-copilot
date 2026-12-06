@@ -15,7 +15,12 @@ COPY src ./src
 COPY profiles ./profiles
 COPY policy ./policy
 COPY skills ./skills
+COPY scripts ./scripts
 RUN pip install --no-cache-dir --no-deps -e .
+
+# The profile's `model:` line is the only source of truth for the provider, so the image pins it at build time
+# instead of editing the submodule: Command Code is OpenAI-compatible, hence the litellm `openai/` prefix.
+RUN python scripts/set_glazed_model.py openai/deepseek/deepseek-v4.1-flash
 
 ENV AGENT_CORE_HTTP_HOST=0.0.0.0 AGENT_CORE_HTTP_PORT=8000
 EXPOSE 8000

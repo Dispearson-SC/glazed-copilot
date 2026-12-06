@@ -1,7 +1,7 @@
 name: glazed-copilot
 
 # Secrets are never written here. Run through `make up` (or pass `--env-file .env`) so
-# POSTGRES_PASSWORD and MINIMAX_API_KEY come from the git-ignored .env at the repository root.
+# POSTGRES_PASSWORD and COMMAND_CODE_API_KEY come from the git-ignored .env at the repository root.
 # Everything the stack needs is inside this repository: agent-core/ and vendor/dataset-road2tech/ are git submodules,
 # data/clean and data/forecast/out are produced by `make data`. See README.md and .env.example.
 x-core: &core
@@ -14,8 +14,10 @@ x-core: &core
     AGENT_CORE_ADMIN_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-change-me}@db:5432/postgres
     AGENT_CORE_HTTP_HOST: 0.0.0.0
     AGENT_CORE_HTTP_PORT: "8000"
-    # LLM provider is MiniMax; Agent-Core reads the credential as MINIMAX_API.
-    MINIMAX_API: ${MINIMAX_API_KEY:-}
+    # LLM provider is Command Code (OpenAI-compatible), so litellm resolves the `openai/` profile prefix with the
+    # OPENAI_* variables: the same Command Code key travels as OPENAI_API_KEY.
+    OPENAI_API_BASE: ${COMMAND_CODE_API_BASE:-https://api.commandcode.ai/provider/v1}
+    OPENAI_API_KEY: ${COMMAND_CODE_API_KEY:-}
     GLAZED_BACKEND_URL: http://backend:8080  # where the Glazed tools call the internal API
   depends_on:
     db:
@@ -52,7 +54,9 @@ services:
       GLAZED_CORE_URL: http://core:8000
       GLAZED_CORS_ORIGINS: ${GLAZED_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       BACKBOARD_API_KEY: ${BACKBOARD_API_KEY:-}
-      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      COMMAND_CODE_API_KEY: ${COMMAND_CODE_API_KEY:-}
+      COMMAND_CODE_API_BASE: ${COMMAND_CODE_API_BASE:-https://api.commandcode.ai/provider/v1}
+      COMMAND_CODE_MODEL: ${COMMAND_CODE_MODEL:-deepseek/deepseek-v4.1-flash}
       # Voice (push-to-talk): STT/TTS proxied through the backend so the key never reaches the browser.
       GLAZED_VOICE: ${GLAZED_VOICE:-true}
       GLAZED_TTS_VOICE: ${GLAZED_TTS_VOICE:-Spanish_Intonategirl}

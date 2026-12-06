@@ -111,8 +111,17 @@ def test_llm_fallback_errors_do_not_leak_the_key():
     with pytest.raises(ClassifierError) as e:
         llm("{}", status=401).classify("rejection_reason", "x")
     assert "secret-key" not in str(e.value) and "401" in str(e.value)
-    with pytest.raises(ClassifierError, match="MINIMAX_API_KEY"):
+    with pytest.raises(ClassifierError, match="COMMAND_CODE_API_KEY"):
         LLMFallback("").classify("rejection_reason", "x")
+
+
+def test_llm_fallback_defaults_to_the_command_code_provider():
+    calls = []
+    llm('{"label": "precio", "confidence": 0.9}', calls=calls).classify("rejection_reason", "x")
+    request = calls[0]
+    assert str(request.url) == "https://api.commandcode.ai/provider/v1/chat/completions"
+    assert json.loads(request.content)["model"] == "deepseek/deepseek-v4.1-flash"
+    assert request.headers["authorization"] == "Bearer secret-key"
 
 
 # --- chain ------------------------------------------------------------------------------------------------------------
@@ -140,9 +149,9 @@ def test_live_backboard_system_one():
     assert r.label in REJECTION_REASON and r.model.startswith("jev")
 
 
-@pytest.mark.skipif(not os.environ.get("MINIMAX_API_KEY"), reason="no MINIMAX_API_KEY")
-def test_live_minimax_fallback():
-    r = LLMFallback(os.environ["MINIMAX_API_KEY"]).classify("rejection_reason", "es demasiado caro para mi tienda")
+@pytest.mark.skipif(not os.environ.get("COMMAND_CODE_API_KEY"), reason="no COMMAND_CODE_API_KEY")
+def test_live_command_code_fallback():
+    r = LLMFallback(os.environ["COMMAND_CODE_API_KEY"]).classify("rejection_reason", "es demasiado caro para mi tienda")
     assert r.label in REJECTION_REASON and r.calibrated is False
 
 
