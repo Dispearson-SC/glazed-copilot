@@ -54,8 +54,8 @@ export interface VoiceDelegateBody {
   delegation_id: string;
   transcript: VoiceTurn[];
   text: string;
-  /** Without it the backend answers the latest live case. */
-  case_id?: string;
+  /** The case the delegation answers on; the backend checks the user may read its store. Required. */
+  case_id: string;
 }
 
 /** Routes whose 401 is an answer, not an expired session. */

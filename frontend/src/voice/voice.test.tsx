@@ -8,7 +8,7 @@ import { CopilotProvider } from "../state/copilotStore";
 import { fakeApi } from "../test/helpers";
 import type { VoiceConfig } from "../types";
 import type { useChat } from "../useChat";
-import { MSG_NO_MIC, MSG_PERMISSION, MSG_UNAVAILABLE } from "./useLiveVoice";
+import { MSG_NO_CASE, MSG_NO_MIC, MSG_PERMISSION, MSG_UNAVAILABLE } from "./useLiveVoice";
 
 const props = { caseId: "c1", items: [], pendingLine: "x", onApprove: () => {}, onReject: () => {} };
 const cfg = (over: Partial<VoiceConfig> = {}): VoiceConfig => ({ enabled: true, mode: "live", model: "gpt-live-1.1", max_seconds: 60, ...over });
@@ -177,6 +177,7 @@ describe("live voice session", () => {
     await waitFor(() => expect(delegateVoice).toHaveBeenCalledTimes(1));
     const [body] = delegateVoice.mock.calls[0];
     expect(body).toEqual({ delegation_id: "d1", transcript: [{ role: "user", text: "¿Qué pido hoy?" }], text: "¿Qué pido hoy?", case_id: "c1" });
+    expect(body.case_id).toBe("c1");
     await waitFor(() => expect(dc.sent).toHaveLength(1));
     const [event] = dc.events();
     expect(event.type).toBe("session.commentary.append");
@@ -255,6 +256,17 @@ describe("honest failures", () => {
     await waitFor(() => expect(mic()).toHaveAttribute("title", MSG_UNAVAILABLE));
     fireEvent.click(mic());
     expect(await screen.findByText(MSG_UNAVAILABLE)).toBeInTheDocument();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(api.openVoiceSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses to start a session without a case and never opens one", async () => {
+    const api = fakeApi();
+    render(<AgentWindow chat={chatOf()} {...props} caseId="" />, { wrapper: wrapWith(api) });
+    await act(async () => {});
+    await act(async () => {});
+    fireEvent.click(mic());
+    expect(await screen.findByText(MSG_NO_CASE)).toBeInTheDocument();
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(api.openVoiceSession).not.toHaveBeenCalled();
   });

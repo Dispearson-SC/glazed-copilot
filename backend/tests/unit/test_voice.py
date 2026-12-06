@@ -11,12 +11,15 @@ from glazed_backend.adapters.driven.memory import InMemoryUsers
 from glazed_backend.adapters.driving.app import Container, create_app
 from glazed_backend.application.auth import ManageUsers, PasswordHasher, SessionTokens
 from glazed_backend.application.voice import MAX_SDP_BYTES, MAX_SPOKEN_CHARS, VoiceDesk, plain_text
+from glazed_backend.domain import Case, DomainError
 from glazed_backend.ports.voice import VoiceError, VoiceUnavailable
 from tests.fakes import (FakeClock, FakeCore, FakeMetrics, InMemoryAlerts, InMemoryBacktests, InMemoryCases,
                          InMemoryExecutions, InMemoryProposals, InMemoryTrace)
 
 OFFER = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=setup:actpass\r\n"
 ANSWER = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=setup:active\r\n"
+# The voice delegation names the case it answers on: a case of the store the seeded admin may read.
+CASE = Case.new("S030", date(2026, 3, 10))
 
 
 class FakeVoice:
@@ -48,7 +51,9 @@ def client(voice="default", required=False, copilot=None, **kw):
     h = PasswordHasher(n=2 ** 10)
     ManageUsers(users, h).upsert("a@glazed.demo", "A", "admin", [], "correct horse battery")
     desk = VoiceDesk(FakeVoice(), "gpt-live-1.1") if voice == "default" else voice
-    c = Container(metrics=FakeMetrics({date(2026, 3, 11): []}), core=FakeCore(), cases=InMemoryCases(), alerts=InMemoryAlerts(),
+    cases = InMemoryCases()
+    cases.add(CASE)
+    c = Container(metrics=FakeMetrics({date(2026, 3, 11): []}), core=FakeCore(), cases=cases, alerts=InMemoryAlerts(),
                   proposals=InMemoryProposals(), executions=InMemoryExecutions(), backtests=InMemoryBacktests(),
                   trace=InMemoryTrace(), clock=FakeClock(), users=users, hasher=h, auth_required=required,
                   sessions=SessionTokens(b"s"), voice=desk, copilot=copilot or FakeCopilot(), **kw)
@@ -171,7 +176,8 @@ def test_config_and_503_when_voice_is_off():
     assert cl.get("/api/v1/voice/config").json() == {"enabled": False, "mode": "live", "model": "", "max_seconds": 60}
     assert cl.post("/api/v1/voice/session", content=OFFER,
                    headers={"content-type": "application/sdp"}).status_code == 503
-    assert cl.post("/api/v1/voice/delegate", json={"delegation_id": "d1", "text": "hola"}).status_code == 503
+    assert cl.post("/api/v1/voice/delegate",
+                   json={"delegation_id": "d1", "text": "hola", "case_id": CASE.case_id}).status_code == 503
     _, off = client(voice=VoiceDesk(FakeVoice(), "gpt-live-1.1", enabled=False))
     assert off.get("/api/v1/voice/config").json()["enabled"] is False
     assert off.post("/api/v1/voice/session", content=OFFER,
@@ -222,23 +228,25 @@ def test_provider_errors_surface_as_502_and_503():
 def test_delegate_runs_one_turn_and_returns_plain_text_with_the_same_delegation_id():
     copilot = FakeCopilot()
     _, cl = client(copilot=copilot)
-    body = {"delegation_id": "dlg-1", "text": "¿cuánto pido hoy?",
+    body = {"delegation_id": "dlg-1", "text": "¿cuánto pido hoy?", "case_id": CASE.case_id,
             "transcript": [{"role": "user", "text": "hola"}, {"role": "assistant", "text": "¿Qué necesitas?"}]}
     r = cl.post("/api/v1/voice/delegate", json=body)
     assert r.status_code == 200
     assert r.json() == {"delegation_id": "dlg-1", "content": "Pide doce cajas de conchas."}
     assert len(copilot.asked) == 1
     sent, case_id = copilot.asked[0]
-    assert case_id is None
+    assert case_id == CASE.case_id
     assert "Gerente: hola" in sent and "Copiloto: ¿Qué necesitas?" in sent and "Gerente: ¿cuánto pido hoy?" in sent
 
 
 def test_delegate_requires_a_delegation_id_and_never_answers_with_markdown():
     _, cl = client()
-    assert cl.post("/api/v1/voice/delegate", json={"text": "hola"}).status_code == 422
-    assert cl.post("/api/v1/voice/delegate", json={"delegation_id": "  "}).status_code == 400
+    assert cl.post("/api/v1/voice/delegate", json={"text": "hola", "case_id": CASE.case_id}).status_code == 422
+    assert cl.post("/api/v1/voice/delegate",
+                   json={"delegation_id": "  ", "case_id": CASE.case_id}).status_code == 400
     _, md = client(copilot=FakeCopilot("## Pedido\n- **12** cajas de `CONCHA`\n"))
-    out = md.post("/api/v1/voice/delegate", json={"delegation_id": "d2", "text": "hola"}).json()
+    out = md.post("/api/v1/voice/delegate",
+                  json={"delegation_id": "d2", "text": "hola", "case_id": CASE.case_id}).json()
     assert out == {"delegation_id": "d2", "content": "Pedido. 12 cajas de CONCHA."}
 
 
@@ -248,14 +256,19 @@ def test_the_delegation_runs_a_real_turn_through_the_copilot_seam():
     from glazed_backend.application import StartCase
     from glazed_backend.application.voice import CopilotTurn, LiveDelegation
     cases, core, clock, turns = InMemoryCases(), FakeCore(), FakeClock(), InMemoryTurns()
-    StartCase(cases).execute(store_id="S030", sim_today=date(2026, 3, 10))
+    case = StartCase(cases).execute(store_id="S030", sim_today=date(2026, 3, 10))
     turn = CopilotTurn(cases, core, None, clock, turns, poll_s=0.0)
-    out = LiveDelegation(turn).execute("dlg-9", [{"role": "user", "text": "hola"}], "¿cuánto pido hoy?")
+    out = LiveDelegation(turn).execute("dlg-9", [{"role": "user", "text": "hola"}], "¿cuánto pido hoy?",
+                                       case.case_id)
     assert out["delegation_id"] == "dlg-9"
     assert core.sent[0][2] == "[canal: voz] Gerente: hola\nGerente: ¿cuánto pido hoy?\n" \
         "Responde en español, en una o dos frases cortas y sin markdown."
     assert out["content"].startswith("echo: Gerente: hola") and "canal" not in out["content"]
     assert len(core.sent) == 1  # exactly one turn, no second reasoning path
+    # an unknown case is a request error, never the spoken fallback that a failed TURN gets
+    with pytest.raises(DomainError):
+        LiveDelegation(turn).execute("dlg-10", [{"role": "user", "text": "hola"}], "hola", "no-such-case")
+    assert len(core.sent) == 1
 
 
 def test_delegate_survives_a_failing_turn_with_a_spoken_fallback():
@@ -263,9 +276,45 @@ def test_delegate_survives_a_failing_turn_with_a_spoken_fallback():
         def ask(self, text, case_id=None):
             raise RuntimeError("core down")
     _, cl = client(copilot=Broken())
-    r = cl.post("/api/v1/voice/delegate", json={"delegation_id": "d3", "text": "hola"})
+    r = cl.post("/api/v1/voice/delegate", json={"delegation_id": "d3", "text": "hola", "case_id": CASE.case_id})
     assert r.status_code == 200
     assert r.json()["delegation_id"] == "d3" and "no pude" in r.json()["content"].lower()
+
+
+def test_a_delegate_without_a_case_is_rejected_before_any_turn():
+    """Voice must name the case it answers on: without one there is no store to check, so the request is refused."""
+    copilot = FakeCopilot()
+    _, cl = client(copilot=copilot)
+    r = cl.post("/api/v1/voice/delegate", json={"delegation_id": "d4", "text": "hola"})
+    assert r.status_code == 422
+    assert cl.post("/api/v1/voice/delegate",
+                   json={"delegation_id": "d5", "text": "hola", "case_id": ""}).status_code == 422
+    assert copilot.asked == []  # no case, no turn
+
+
+def test_a_delegate_on_an_unknown_case_answers_404_and_starts_no_turn():
+    copilot = FakeCopilot()
+    _, cl = client(copilot=copilot)
+    r = cl.post("/api/v1/voice/delegate", json={"delegation_id": "d6", "text": "hola", "case_id": "ghost"})
+    assert r.status_code == 404
+    assert copilot.asked == []
+
+
+def test_a_delegate_on_another_store_answers_403_and_starts_no_turn():
+    """The guard: a user restricted to other stores cannot talk to the copilot about this case."""
+    copilot = FakeCopilot()
+    c, cl = client(required=True, copilot=copilot)
+    ManageUsers(c.users, c.hasher).upsert("m01@glazed.demo", "M", "manager", ["S001"], "correct horse battery")
+    body = {"delegation_id": "d7", "text": "hola", "case_id": CASE.case_id}
+    assert cl.post("/api/v1/auth/login", json={"email": "m01@glazed.demo", "password": "correct horse battery"
+                                               }).status_code == 200
+    assert cl.post("/api/v1/voice/delegate", json=body).status_code == 403
+    assert copilot.asked == []  # the turn never started
+    # a user allowed on that store gets the answer
+    assert cl.post("/api/v1/auth/login", json={"email": "a@glazed.demo", "password": "correct horse battery"
+                                               }).status_code == 200
+    assert cl.post("/api/v1/voice/delegate", json={**body, "delegation_id": "d8"}).status_code == 200
+    assert [case_id for _, case_id in copilot.asked] == [CASE.case_id]
 
 
 def test_auth_guard_applies_to_voice_routes():
@@ -273,7 +322,8 @@ def test_auth_guard_applies_to_voice_routes():
     assert cl.get("/api/v1/voice/config").status_code == 401
     assert cl.post("/api/v1/voice/session", content=OFFER,
                    headers={"content-type": "application/sdp"}).status_code == 401
-    assert cl.post("/api/v1/voice/delegate", json={"delegation_id": "d1"}).status_code == 401
+    assert cl.post("/api/v1/voice/delegate",
+                   json={"delegation_id": "d1", "case_id": CASE.case_id}).status_code == 401
     assert cl.post("/api/v1/auth/login", json={"email": "a@glazed.demo", "password": "correct horse battery"}).status_code == 200
     assert cl.get("/api/v1/voice/config").status_code == 200
 

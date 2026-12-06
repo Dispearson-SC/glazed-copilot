@@ -13,6 +13,7 @@ export const MSG_NO_MIC = "No se encontró un micrófono";
 export const MSG_SECURE = "El micrófono solo funciona con HTTPS o localhost";
 export const MSG_UNAVAILABLE = "La voz no está disponible en este momento";
 export const MSG_SESSION = "No se pudo iniciar la conversación de voz";
+export const MSG_NO_CASE = "Abre un caso para hablar con el copiloto.";
 export const MSG_DELEGATE = "No se pudo obtener la respuesta del copiloto";
 
 /** Appended to the session when a delegation cannot be answered, so GPT-Live does not stay silent. */
@@ -38,7 +39,7 @@ const isDenied = (e: unknown): boolean =>
 
 interface Opts {
   config: VoiceConfigState;
-  /** The live case on screen, so a delegation without one of its own answers what the manager is looking at. */
+  /** The live case on screen: every delegation answers on it, so the backend can check the manager may read it. */
   caseId?: string;
   /** The conversation the app already had, handed to the session once (the app owns the context, not the provider). */
   context?: string;
@@ -173,12 +174,18 @@ export function useLiveVoice({ config: cfg, caseId, context }: Opts) {
         delegation_id: delegationId,
         content,
       });
+    const caseId = cb.current.caseId;
+    if (!caseId) {
+      // start() never opens a session without a case; answering anyway would be a delegation the backend refuses.
+      append(FALLBACK_REPLY);
+      return;
+    }
     try {
       const res = await api.delegateVoice({
         delegation_id: delegationId,
         transcript,
         text: ask,
-        ...(cb.current.caseId ? { case_id: cb.current.caseId } : {}),
+        case_id: caseId,
       });
       if (r.current.token !== token) return;
       append((res.content ?? "").trim() || FALLBACK_REPLY);
@@ -295,6 +302,11 @@ export function useLiveVoice({ config: cfg, caseId, context }: Opts) {
     if (stateRef.current === "connecting" || stateRef.current === "live") return;
     if (cfgRef.current.unavailable) {
       shutdown("error", MSG_UNAVAILABLE);
+      return;
+    }
+    if (!cb.current.caseId) {
+      // A voice turn must name the case it answers on: without one the backend would have no store to check.
+      shutdown("error", MSG_NO_CASE);
       return;
     }
     const gum = typeof navigator === "undefined" ? undefined : navigator.mediaDevices?.getUserMedia;

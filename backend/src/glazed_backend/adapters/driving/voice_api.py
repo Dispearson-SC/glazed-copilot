@@ -9,8 +9,9 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from ...application import _case
 from ...application.voice import LiveDelegation
 from ...domain import DomainError
 from ...ports.voice import VoiceError, VoiceUnavailable
@@ -26,13 +27,14 @@ class TranscriptTurn(BaseModel):
 
 
 class DelegateBody(BaseModel):
-    """What GPT-Live sends with `session.delegation.created`: the id to answer, the conversation so far, and the ask.
+    """What GPT-Live sends with `session.delegation.created`: the id to answer, the conversation so far, the ask, and
+    the case the manager is talking about. The case is required: a voice turn names the store it answers on, so the
+    same store check as the text chat applies to it."""
 
-    `case_id` is optional: a voice session has no case of its own, so without it the latest live case is answered on."""
     delegation_id: str
     transcript: list[TranscriptTurn] = []
     text: str = ""
-    case_id: str | None = None
+    case_id: str = Field(min_length=1)
 
 
 def _json_body(raw: bytes) -> dict[str, Any]:
@@ -96,13 +98,20 @@ def build_voice_router(c: Any, guard: AuthGuard) -> APIRouter:
         return Response(content=answer, media_type=SDP_MEDIA, headers={"Cache-Control": "no-store"})
 
     @r.post("/delegate")
-    async def delegate(b: DelegateBody) -> dict[str, Any]:
-        """One copilot turn for `session.delegation.created`, as plain text for `session.commentary.append`."""
+    async def delegate(b: DelegateBody, request: Request) -> dict[str, Any]:
+        """One copilot turn for `session.delegation.created`, as plain text for `session.commentary.append`. The case is
+        explicit and must belong to a store this user may read: an unknown case is a 404 and never starts a turn."""
         desk()  # the bridge is part of the voice feature: without voice configured these routes answer 503
+        try:
+            case = _case(c.cases, b.case_id)
+        except DomainError as e:
+            raise HTTPException(404, str(e)) from None
+        if not guard.allowed(request, case.store_id):
+            raise guard.forbid()
         from starlette.concurrency import run_in_threadpool
         try:
             return await run_in_threadpool(LiveDelegation(c.copilot).execute, b.delegation_id,
-                                           [t.model_dump() for t in b.transcript], b.text, b.case_id)
+                                           [t.model_dump() for t in b.transcript], b.text, case.case_id)
         except (ValueError, DomainError) as e:
             raise HTTPException(400, str(e)) from None
 

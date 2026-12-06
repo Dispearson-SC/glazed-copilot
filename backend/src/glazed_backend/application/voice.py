@@ -9,6 +9,8 @@ import re
 import time
 from typing import Any
 
+from ..domain import DomainError
+
 MAX_SDP_BYTES = 64 * 1024  # a browser offer is a few KB; anything near this is not an SDP
 MAX_CONTEXT_CHARS = 1200  # previous conversation handed to the session, as part of its instruction
 MAX_SECONDS = 60
@@ -111,14 +113,11 @@ class CopilotTurn:
         self.cases, self.core, self.tracker, self.clock, self.turns = cases, core, tracker, clock, turns
         self.timeout_s, self.grace_s, self.poll_s = timeout_s, grace_s, poll_s
 
-    def ask(self, text: str, case_id: str | None = None) -> str:
-        """The copilot's answer to `text`, as plain text; `""` when the turn did not finish."""
+    def ask(self, text: str, case_id: str) -> str:
+        """The copilot's answer to `text` on `case_id`, as plain text; `""` when the turn did not finish. The case is
+        required and never guessed: the caller names it (and authorizes it) so a voice turn is never answered on
+        another store's case."""
         from . import AskAgent, GetTurn, _case
-        if case_id is None:
-            live = [k for k in self.cases.list() if not k.archived and not k.issue_key]
-            if not live:
-                return ""
-            case_id = max(live, key=lambda k: k.created_at).case_id
         _case(self.cases, case_id)  # 404s before a turn is started for an unknown case
         turn_id = AskAgent(self.cases, self.core, self.tracker, self.clock, self.turns).execute(case_id, text, voice=True)
         getter = GetTurn(self.cases, self.core, self.tracker, self.clock, self.timeout_s, self.grace_s, self.turns)
@@ -141,13 +140,17 @@ class LiveDelegation:
         self.copilot, self.limit = copilot, limit
 
     def execute(self, delegation_id: str, transcript: list[dict[str, Any]], text: str,
-                case_id: str | None = None) -> dict[str, Any]:
+                case_id: str) -> dict[str, Any]:
         delegation_id = (delegation_id or "").strip()
         if not delegation_id:
             raise ValueError("delegation_id is required")
+        if not (case_id or "").strip():
+            raise ValueError("case_id is required")
         answer = ""
         try:
             answer = self.copilot.ask(delegation_prompt(transcript, text), case_id)
+        except DomainError:  # an unknown/forbidden case is a request error, not a turn that failed
+            raise
         except Exception:  # noqa: BLE001 - the voice bridge must answer: the session is waiting for a comment
             answer = ""
         return {"delegation_id": delegation_id, "content": plain_text(answer, self.limit) or DELEGATION_FAILED}
