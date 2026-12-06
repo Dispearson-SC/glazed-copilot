@@ -10,16 +10,8 @@ afterEach(() => {
   try { localStorage.clear(); } catch { /* ignore */ }
 });
 
-// jsdom has no media stack: inert stand-ins keep the voice UI mounted; voice tests install fakes of their own.
-if (typeof MediaRecorder === "undefined") {
-  class InertRecorder {
-    static isTypeSupported = () => false;
-    state = "inactive";
-    start() { this.state = "recording"; }
-    stop() { this.state = "inactive"; }
-  }
-  (globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = InertRecorder;
-}
+// jsdom has no media stack: an inert getUserMedia keeps the live-voice UI mounted; voice tests install fakes of
+// their own (RTCPeerConnection, the data channel and the microphone).
 if (!navigator.mediaDevices) {
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
 }

@@ -602,11 +602,10 @@ export interface TransferOptionsResponse {
   reason_es?: string;
 }
 
-/** GET /voice/config: what the backend offers for push-to-talk. */
+/** GET /voice/config: the GPT-Live realtime session the backend offers (`mode` is always `live`). */
 export interface VoiceConfig {
   enabled: boolean;
-  stt: boolean;
-  tts: boolean;
-  voice_id?: string;
+  mode: "live";
+  model: string;
   max_seconds: number;
 }

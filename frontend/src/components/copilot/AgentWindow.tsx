@@ -8,11 +8,9 @@ import type { Choice } from "../../useDecide";
 import type { ChatMessage } from "../../chatHistory";
 import type { AgentsStatusResponse } from "../../types";
 import type { useChat } from "../../useChat";
-import MicButton, { formatClock } from "../../voice/MicButton";
-import PlayerBar from "../../voice/PlayerBar";
+import MicButton from "../../voice/MicButton";
 import { useVoiceConfig } from "../../voice/useVoiceConfig";
-import { useVoiceInput } from "../../voice/useVoiceInput";
-import { useVoiceOutput } from "../../voice/useVoiceOutput";
+import { MSG_UNAVAILABLE, useLiveVoice } from "../../voice/useLiveVoice";
 import AgentOrb from "./AgentOrb";
 import AnalysisCard from "./AnalysisCard";
 import { ChatSkeleton } from "./Skeleton";
@@ -34,22 +32,15 @@ function UserBubble({ m }: { m: ChatMessage }) {
   );
 }
 
-function AssistantBubble({ m, canSpeak = false, playing = false, onSpeak }: { m: ChatMessage; canSpeak?: boolean; playing?: boolean; onSpeak?: (m: ChatMessage) => void }) {
+function AssistantBubble({ m }: { m: ChatMessage }) {
   const time = clockTime(m.ts);
   return (
     <div className="flex justify-start gap-2">
-      <div className="mt-1 flex-shrink-0"><AgentOrb size={28} speaking={playing} /></div>
+      <div className="mt-1 flex-shrink-0"><AgentOrb size={28} /></div>
       <div className="min-w-0 max-w-[85%] rounded-[16px_16px_16px_6px] border border-surface-container-high bg-white px-4 py-2.5">
         <div className="text-on-surface"><Markdown text={m.text} /></div>
         {m.truncated && <p className="m-0 font-label-sm text-label-sm text-on-surface-variant">…(recortado)</p>}
-        <div className="mt-1 flex items-center justify-between gap-2">
-          <p className="m-0 font-label-sm text-label-sm text-on-surface-variant">Orquestador{time ? ` · ${time}` : ""}</p>
-          {canSpeak && (
-            <button type="button" onClick={() => onSpeak?.(m)} aria-label="Escuchar respuesta" aria-pressed={playing} className="-my-2 -mr-2 flex h-11 w-11 items-center justify-center rounded-full p-0 text-on-surface-variant">
-              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">{playing ? "stop_circle" : "volume_up"}</span>
-            </button>
-          )}
-        </div>
+        <p className="m-0 mt-1 font-label-sm text-label-sm text-on-surface-variant">Orquestador{time ? ` · ${time}` : ""}</p>
       </div>
     </div>
   );
@@ -67,6 +58,16 @@ function agentsLine(a: AgentsStatusResponse | null): string {
 function thinkingLine(a: AgentsStatusResponse | null): string {
   const n = a?.connected ? a.agents.filter((x) => x.status !== "down").length : 0;
   return n === 0 ? "Pensando…" : `Pensando con ${n} ${n === 1 ? "agente" : "agentes"}…`;
+}
+
+/**
+ * The text conversation so far, handed to a live session when it starts: with client delegation our app owns the
+ * context, so GPT-Live must be told what was already discussed instead of assuming it.
+ */
+function liveContext(messages: ChatMessage[]): string | undefined {
+  const recent = messages.filter((m) => m.role !== "error").slice(-6);
+  if (recent.length === 0) return undefined;
+  return recent.map((m) => `${m.role === "user" ? "Manager" : "Copilot"}: ${m.text}`).join("\n");
 }
 
 /** Fetches the backend analysis of the issue once and hands it to the card. */
@@ -120,15 +121,11 @@ export default function AgentWindow({
   /** Approve an alternative option of the issue (from the analysis card). */
   onChoose?: (item: DecisionItem, choice: Choice) => void;
 }) {
-  const { state, dispatch, showToast } = useCopilot();
+  const { state, dispatch } = useCopilot();
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
-  const composer = useRef<HTMLInputElement>(null);
-  /** True while the composer holds a transcript the backend flagged as language_suspect (sent later as a voice turn). */
-  const [voiceDraft, setVoiceDraft] = useState(false);
   useEffect(() => {
     setDraft("");
-    setVoiceDraft(false);
   }, [caseId]);
   const busy = chat.status === "working";
   const pendingIds = new Set(openIds ?? items.map((i) => i.id));
@@ -140,52 +137,21 @@ export default function AgentWindow({
   }, [count, chat.status]);
 
   const voiceCfg = useVoiceConfig();
-  const out = useVoiceOutput(voiceCfg.config);
-  /** Set when the message came from the mic: the next agent reply is read aloud. */
-  const voiceTurn = useRef<{ afterId: string | undefined } | null>(null);
-  const lastId = chat.messages[chat.messages.length - 1]?.id;
-  useEffect(() => {
-    const t = voiceTurn.current;
-    const last = chat.messages[chat.messages.length - 1];
-    if (!t || !last || last.id === t.afterId) return;
-    if (last.role === "assistant") {
-      voiceTurn.current = null;
-      void out.speak(last.text, last.id);
-    } else if (last.role === "error") voiceTurn.current = null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastId]);
+  // One GPT-Live session per window: it captures the mic itself, so replies are spoken by the session, not by us.
+  const voice = useLiveVoice({ config: voiceCfg, caseId, context: liveContext(chat.messages) });
 
-  const send = (text: string, voice = false) => {
+  const send = (text: string) => {
     const clean = text.trim();
-    if (!clean) return;
-    if (busy) {
-      if (voice) showToast("El copiloto sigue trabajando; intenta de nuevo en un momento");
-      return;
-    }
-    voiceTurn.current = voice ? { afterId: lastId } : null;
+    if (!clean || busy) return;
     const ctx = state.ctx;
     const context = ctx?.issueId ? { issue_id: ctx.issueId, ...(ctx.optionId ? { option_id: ctx.optionId } : {}), mode: "dialogo" as const } : undefined;
-    // Only push-to-talk turns carry voice: true (typed and chip messages send no voice field).
-    const opts = context || voice ? { ...(context ? { context } : {}), ...(voice ? { voice: true } : {}) } : undefined;
-    void chat.send(clean, opts);
+    void chat.send(clean, context ? { context } : undefined);
   };
-  const input = useVoiceInput({ config: voiceCfg, onTranscript: (t, o) => {
-      if (!o?.suspect) return send(t, true);
-      setDraft(t);
-      setVoiceDraft(true);
-      composer.current?.focus();
-      showToast("Revisa el texto antes de enviarlo");
-    },
-    onNotice: showToast, onPress: out.unlock });
-  const recording = input.state === "listening";
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    out.prime(); // synchronous, inside the send tap
-    if (recording) return input.finish();
     if (!draft.trim()) return;
-    send(draft, voiceDraft);
+    send(draft);
     setDraft("");
-    setVoiceDraft(false);
   };
 
   const cardsAt = (at: number): AnalysisRef[] => state.analyses.filter((a) => Math.min(a.at, chat.messages.length) === at);
@@ -198,15 +164,11 @@ export default function AgentWindow({
 
   return (
     <>
-      <div ref={scroller} className={`fixed inset-x-0 ${out.player ? "bottom-[260px]" : "bottom-[204px]"} top-[calc(var(--copilot-header-h,104px)_+_12px)] overflow-y-auto`}>
+      <div ref={scroller} className="fixed inset-x-0 bottom-[204px] top-[calc(var(--copilot-header-h,104px)_+_12px)] overflow-y-auto">
         <div className="mx-auto max-w-[640px] px-4 pb-4">
           <section className="flex flex-col items-center px-2 pb-4 pt-5 text-center">
-            {out.speaking ? (
-              <button type="button" onClick={out.stop} aria-label="Detener lectura" className="m-0 border-0 bg-transparent p-0"><AgentOrb size={116} speaking={!out.preparing} /></button>
-            ) : (
-              <AgentOrb size={116} />
-            )}
-            <span className="mt-2 font-label-sm text-label-sm text-on-surface-variant">{out.preparing ? "Preparando voz…" : out.speaking ? "Hablando… toca para detener" : busy ? thinkingLine(agents) : agentsLine(agents)}</span>
+            <AgentOrb size={116} speaking={voice.state === "live"} />
+            <span className="mt-2 font-label-sm text-label-sm text-on-surface-variant">{busy ? thinkingLine(agents) : agentsLine(agents)}</span>
             <h1 className="m-0 mt-2 font-headline-lg text-headline-lg tracking-tight text-primary">¿Qué decidimos hoy?</h1>
             <p className="m-0 mt-1 font-body-md text-body-md text-on-surface-variant">{pendingLine}</p>
           </section>
@@ -229,7 +191,7 @@ export default function AgentWindow({
               <div key={m.id} className="contents">
                 {renderCards(i)}
                 {m.role === "user" && <UserBubble m={m} />}
-                {m.role === "assistant" && <AssistantBubble m={m} canSpeak={out.available} playing={out.playingId === m.id} onSpeak={(x) => void out.speak(x.text, x.id)} />}
+                {m.role === "assistant" && <AssistantBubble m={m} />}
                 {m.role === "error" && (
                   <div role="alert" className="max-w-[90%] rounded-[14px] bg-error-container px-4 py-2.5 text-on-error-container">
                     <p className="m-0 font-body-md text-body-md">{m.text}</p>
@@ -239,6 +201,16 @@ export default function AgentWindow({
               </div>
             ))}
             {renderCards(chat.messages.length)}
+            {/* What the manager hears in a live session, in the same bubbles as the typed chat. */}
+            {voice.turns.map((t, i) => (
+              <div key={`live-${i}`} className="contents">
+                {t.role === "user" ? (
+                  <UserBubble m={{ id: `live-${i}`, role: "user", text: t.text }} />
+                ) : (
+                  <AssistantBubble m={{ id: `live-${i}`, role: "assistant", text: t.text }} />
+                )}
+              </div>
+            ))}
             {busy && (
               <div className="flex items-center gap-2">
                 <AgentOrb size={28} />
@@ -252,18 +224,16 @@ export default function AgentWindow({
       </div>
 
       <div className="fixed inset-x-4 bottom-[92px] z-30 mx-auto flex max-w-[608px] flex-col gap-2">
-        {out.player && <PlayerBar player={out.player} onToggle={out.togglePause} onSeek={out.seek} onRate={out.cycleRate} onClose={out.stop} />}
-        {input.state !== "idle" ? (
+        {voice.state !== "idle" ? (
           <div className="flex min-h-[44px] items-center justify-center gap-2 rounded-3xl bg-surface-container px-3.5 py-2 text-[13px] leading-[18px] text-secondary">
             <div role="status" className="flex items-center gap-2">
-              <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-secondary motion-safe:animate-pulse" />
-              {recording ? `Escuchando… ${formatClock(input.seconds)}` : "Transcribiendo…"}
+              <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-full bg-secondary ${voice.state === "live" ? "motion-safe:animate-pulse" : ""}`} />
+              {voice.state === "connecting"
+                ? "Conectando la voz…"
+                : voice.state === "live"
+                  ? (voice.error ?? "En vivo · toca el micrófono para detener")
+                  : (voice.error ?? MSG_UNAVAILABLE)}
             </div>
-            {recording && (
-              <button type="button" onClick={input.cancel} aria-label="Cancelar grabación" className="flex h-8 w-8 items-center justify-center rounded-full bg-transparent p-0 text-secondary">
-                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            )}
           </div>
         ) : (
         <div className="flex gap-2 overflow-x-auto">
@@ -273,20 +243,16 @@ export default function AgentWindow({
         </div>
         )}
         <form onSubmit={submit} className="m-0 flex items-center gap-2 rounded-full border border-surface-container-high bg-white p-1.5 shadow-card">
-          {input.available && <MicButton state={input.state} onToggle={input.toggle} />}
+          <MicButton state={voice.state} unavailable={voice.unavailable} onToggle={voice.toggle} />
           <input
-            ref={composer}
             type="text"
             value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              if (!e.target.value.trim()) setVoiceDraft(false);
-            }}
+            onChange={(e) => setDraft(e.target.value)}
             placeholder="Pregunta o decide algo…"
             aria-label="Mensaje para el copiloto"
             className="min-w-0 flex-1 bg-transparent p-0 font-body-md text-body-md text-on-surface outline-none"
           />
-          <button type="submit" disabled={input.state === "transcribing" || (!recording && (!draft.trim() || busy))} aria-label={recording ? "Enviar mensaje de voz" : "Enviar mensaje"} className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-secondary p-0 text-white shadow-[0_4px_6px_-1px_rgba(122,86,73,.2)] disabled:opacity-40">
+          <button type="submit" disabled={!draft.trim() || busy} aria-label="Enviar mensaje" className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-secondary p-0 text-white shadow-[0_4px_6px_-1px_rgba(122,86,73,.2)] disabled:opacity-40">
             <span aria-hidden="true" className="material-symbols-outlined text-[20px]">send</span>
           </button>
         </form>

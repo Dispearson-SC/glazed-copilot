@@ -43,6 +43,21 @@ export interface Health {
   [k: string]: unknown;
 }
 
+/** One turn of the conversation the browser keeps for client delegation. */
+export interface VoiceTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/** What `/voice/delegate` answers for `session.delegation.created`: plain text, ready for `session.commentary.append`. */
+export interface VoiceDelegateBody {
+  delegation_id: string;
+  transcript: VoiceTurn[];
+  text: string;
+  /** Without it the backend answers the latest live case. */
+  case_id?: string;
+}
+
 /** Routes whose 401 is an answer, not an expired session. */
 const isPublicPath = (path: string): boolean => path.startsWith("/auth/") || path === "/health";
 
@@ -141,16 +156,23 @@ export function createApi(baseUrl: string, fetchFn: typeof fetch = (...a) => fet
     getForecast: (caseId: string, q: { sku?: string; from?: string; to?: string; level?: "sku" | "store"; metric?: string } = {}) =>
       request<ForecastResponse>(`/cases/${caseId}/forecast`, {}, q),
     getVoiceConfig: () => request<VoiceConfig>("/voice/config"),
-    /** Speech to text: multipart `audio` (webm/opus or mp4). */
-    transcribe: (audio: Blob, filename = "voice.webm", language = "es") => {
-      const form = new FormData();
-      form.append("audio", audio, filename);
-      form.append("language", language);
-      return request<{ text: string; language_suspect?: boolean }>("/voice/transcribe", { method: "POST", body: form });
+    /**
+     * Starts the GPT-Live session: the browser's SDP offer goes out as `application/sdp` (raw, or as
+     * `{"sdp", "context"}` JSON when there is a conversation to hand over) and the provider's SDP answer comes back as
+     * text. The HTTP request itself starts the session.
+     */
+    openVoiceSession: async (sdpOffer: string, context?: string): Promise<string> => {
+      const headers: Record<string, string> = { Accept: "application/sdp" };
+      const init: RequestInit = context
+        ? send("POST", { sdp: sdpOffer, context })
+        : { method: "POST", body: sdpOffer };
+      if (!context) headers["Content-Type"] = "application/sdp";
+      init.headers = headers;
+      return (await fetchOk("/voice/session", init)).text();
     },
-    /** Text to speech: the backend answers audio/mpeg. */
-    speak: async (text: string): Promise<Blob> =>
-      (await fetchOk("/voice/speak", { ...send("POST", { text }), headers: { Accept: "audio/mpeg" } })).blob(),
+    /** One copilot turn for `session.delegation.created`; it always answers 200, with a fallback sentence on failure. */
+    delegateVoice: (b: VoiceDelegateBody) =>
+      request<{ delegation_id: string; content: string }>("/voice/delegate", send("POST", b)),
     /** Trace events: only the chat history fallback reads them. */
     getTrace: (storeId: string, caseId: string) =>
       request<TraceEvent[]>("/trace", {}, { store_id: storeId, case_id: caseId }),
