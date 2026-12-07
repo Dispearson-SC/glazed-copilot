@@ -9,5 +9,7 @@ dist/
 *.egg-info/
 .claude/
 odd/
+# Every local env file (.env, .env.coolify, .env.local, ...) holds credentials. Only the template is tracked.
 .env
+.env.*
 !.env.example
