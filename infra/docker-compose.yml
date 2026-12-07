@@ -2,8 +2,9 @@ name: glazed-copilot
 
 # Secrets are never written here. Run through `make up` (or pass `--env-file .env`) so
 # POSTGRES_PASSWORD and COMMAND_CODE_API_KEY come from the git-ignored .env at the repository root.
-# Everything the stack needs is inside this repository: agent-core/ and vendor/dataset-road2tech/ are git submodules,
-# data/clean and data/forecast/out are produced by `make data`. See README.md and .env.example.
+# Everything the stack needs is inside this repository: agent-core/ is a git submodule, the raw CSVs go in
+# vendor/dataset-road2tech/ by hand (see vendor/README.md), and data/clean and data/forecast/out are produced by
+# `make data` (or `make data-fixture`). See README.md and .env.example.
 x-core: &core
   build:
     context: ../agent-core/Core

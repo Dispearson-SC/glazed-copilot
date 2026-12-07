@@ -27,12 +27,11 @@ frontend-test:
 api:
 	cd backend && PYTHONPATH=.deps:src $(PY) -m uvicorn glazed_backend.adapters.driving.app:create_app_from_env --factory --port 8100
 
-# Fetch the git submodules the build needs. vendor/dataset-road2tech no longer exists upstream (its repository
-# returns 404), so that failure is tolerated instead of blocking every target that depends on it; when the raw
-# dataset is unavailable, `make data-fixture` builds the derived data from the versioned test fixtures instead.
+# Fetch the agent-core submodule (the only one). The raw dataset is no longer a submodule: its upstream repository
+# returns 404. Put the raw CSVs in vendor/dataset-road2tech/ by hand (git-ignored) to use `make data`, or run
+# `make data-fixture` to build the derived data from the versioned test fixtures.
 submodules:
 	git submodule update --init agent-core
-	-git submodule update --init vendor/dataset-road2tech
 
 # Build the derived data (data/clean/*.parquet, glazed.duckdb, data/forecast/out/forecast.parquet) from the raw CSVs
 # in a one-shot python:3.12 container. Takes a few minutes and ~3 GB of RAM (limit: DATA_BUILD_MEM, default 6g).

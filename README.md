@@ -33,7 +33,7 @@ and proposes, and each proposal waits for the manager's approval.
 | `frontend/` | React PWA (Vite, Tailwind, Vitest) |
 | `cli/` | terminal client of the public API |
 | `agent-core/` | git submodule: Agent-Core runtime, branch `vertical/glazed` |
-| `vendor/dataset-road2tech/` | git submodule: the organizers' raw CSVs |
+| `vendor/dataset-road2tech/` | local drop-in for the organizers' raw CSVs (git-ignored; the upstream repo is gone, see `vendor/README.md`) |
 | `data/` | reproducible ETL + forecast build (see `data/README.md`) |
 | `infra/` | `docker-compose.yml`, `docker-compose.local.yml`, Dockerfiles, nginx |
 | `docs/` | `architecture.md` and the analysis reports in `docs/results/` (Spanish) |
@@ -136,7 +136,7 @@ Microphone capture in the browser requires HTTPS (or `localhost`).
 
 | Target | What it does |
 |---|---|
-| `make submodules` | fetch `agent-core/` and `vendor/dataset-road2tech/` |
+| `make submodules` | fetch the `agent-core/` submodule |
 | `make data` | build `data/clean` (Parquet + `glazed.duckdb`) and `data/forecast/out/forecast.parquet` in a one-shot container |
 | `make data-local` | same on the host (`pip install -r data/requirements.txt`) |
 | `make up` / `make down` | start (build) / stop the stack; `SERVICES="db backend"` limits it, `LOCAL=1` skips Traefik |
@@ -158,7 +158,7 @@ make frontend-test     # vitest + type-check + production build
 docker compose -f infra/docker-compose.yml --env-file .env.example config -q    # validate the compose file
 ```
 
-The backend integration tests run against `data/clean/glazed.duckdb` and `vendor/dataset-road2tech` and skip themselves
+The backend integration tests run against `data/clean/glazed.duckdb` and the raw CSVs in `vendor/dataset-road2tech` and skip themselves
 when `make data` has not been run.
 
 ## Updating a running server

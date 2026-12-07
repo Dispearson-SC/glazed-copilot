@@ -9,6 +9,8 @@ dist/
 *.egg-info/
 .claude/
 odd/
+# The raw challenge dataset is a local drop-in, never versioned (it belongs to its organizers; see vendor/README.md).
+vendor/dataset-road2tech/
 # Every local env file (.env, .env.coolify, .env.local, ...) holds credentials. Only the template is tracked.
 .env
 .env.*
