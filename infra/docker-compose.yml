@@ -57,15 +57,16 @@ services:
       COMMAND_CODE_API_KEY: ${COMMAND_CODE_API_KEY:-}
       COMMAND_CODE_API_BASE: ${COMMAND_CODE_API_BASE:-https://api.commandcode.ai/provider/v1}
       COMMAND_CODE_MODEL: ${COMMAND_CODE_MODEL:-deepseek/deepseek-v4.1-flash}
-      # Voice: OpenAI GPT-Live. The backend only mints the session; the browser speaks and listens over
-      # WebRTC and the reasoning is delegated back to the backend, so this key stays server-side.
+      # Voice (push-to-talk), proxied through the backend so the key never reaches the browser: OpenAI
+      # gpt-transcribe for speech-to-text and gpt-realtime-2.1-mini (Realtime API, turn by turn) for text-to-speech.
       # Deliberately NOT named OPENAI_API_KEY: the core service uses that name for the Command Code key
       # (litellm's openai/ prefix), and one name with two meanings on two services is an operational trap.
       GLAZED_VOICE: ${GLAZED_VOICE:-true}
-      GLAZED_LIVE_API_KEY: ${GLAZED_LIVE_API_KEY:-}
-      GLAZED_LIVE_API_BASE: ${GLAZED_LIVE_API_BASE:-https://api.openai.com}
-      GLAZED_LIVE_MODEL: ${GLAZED_LIVE_MODEL:-gpt-live-1.1}
-      GLAZED_LIVE_INSTRUCTIONS: ${GLAZED_LIVE_INSTRUCTIONS:-}
+      GLAZED_VOICE_API_KEY: ${GLAZED_VOICE_API_KEY:-}
+      GLAZED_VOICE_API_BASE: ${GLAZED_VOICE_API_BASE:-https://api.openai.com}
+      GLAZED_STT_MODEL: ${GLAZED_STT_MODEL:-gpt-transcribe}
+      GLAZED_TTS_MODEL: ${GLAZED_TTS_MODEL:-gpt-realtime-2.1-mini}
+      GLAZED_TTS_VOICE: ${GLAZED_TTS_VOICE:-marin}
       # Login. Values come from the git-ignored .env; GLAZED_AUTH_REQUIRED=false keeps /api/v1 open until the UI integrates.
       GLAZED_AUTH_REQUIRED: ${GLAZED_AUTH_REQUIRED:-false}
       # Demo only: passwordless user picker. Never enable on a real deployment.

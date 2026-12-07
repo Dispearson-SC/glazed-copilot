@@ -55,8 +55,8 @@ compose file.
 | Variable | Required | Meaning |
 |---|---|---|
 | `POSTGRES_PASSWORD` | yes | Superuser password of the `db` service. Set it **before the first deploy** — it is baked into the `glazed_pgdata` volume on first start and changing it later does not change the existing cluster. |
-| `COMMAND_CODE_API_KEY` | yes for LLM features | Command Code Provider key. Read by the backend intent classifier. |
-| `OPENAI_API_KEY` | yes for voice | OpenAI key used by the browser-facing GPT-Live voice session. |
+| `COMMAND_CODE_API_KEY` | yes | Command Code Provider key: Agent-Core's reasoning and the backend intent classifier. Without it `core` refuses to start. |
+| `GLAZED_VOICE_API_KEY` | yes for voice | OpenAI key for push-to-talk voice (`gpt-transcribe` + `gpt-realtime-2.1-mini`). Never name it `OPENAI_API_KEY` — see below. |
 | `GLAZED_SESSION_SECRET` | yes when auth is on | Session signing secret, e.g. `openssl rand -hex 32`. Without it the backend generates a random one and every restart logs users out. |
 | `BACKBOARD_API_KEY` | optional | Per-store experience memory. Without it recall is simply empty; nothing fails. |
 | `GLAZED_ADMIN_EMAIL` / `GLAZED_ADMIN_PASSWORD` | optional | Bootstrap admin created or updated on every backend start. Simpler than the CLI path in step 6. |
@@ -81,12 +81,12 @@ The Command Code provider is OpenAI-compatible, so the same credential travels u
 In practice: set `COMMAND_CODE_API_KEY` once and Agent-Core picks it up automatically. You do **not** create a
 second copy of the Command Code key.
 
-Voice uses its **own** key and its own namespace: `GLAZED_LIVE_API_KEY` (with `GLAZED_LIVE_API_BASE`, default
-`https://api.openai.com`) is the OpenAI credential that powers `gpt-live-1.1` sessions. It is deliberately not
-called `OPENAI_API_KEY`: that name already means *the Command Code key* on the `core` service, and a variable
-carrying two different credentials on two services of one deployment is the kind of trap that costs an afternoon.
-If you skip it, the app still boots, `GET /api/v1/voice/config` reports voice disabled and only voice is
-unavailable.
+Voice uses its **own** key and its own namespace: `GLAZED_VOICE_API_KEY` (with `GLAZED_VOICE_API_BASE`, default
+`https://api.openai.com`) is the OpenAI credential for push-to-talk: `gpt-transcribe` turns the recording into text
+and `gpt-realtime-2.1-mini` reads the reply aloud. It is deliberately not called `OPENAI_API_KEY`: that name
+already means *the Command Code key* on the `core` service, and a variable carrying two different credentials on
+two services of one deployment is the kind of trap that costs an afternoon. If you skip it, the app still boots,
+`GET /api/v1/voice/config` reports voice disabled and only voice is unavailable.
 
 ### The litellm base seam (read this before changing endpoints)
 
@@ -119,8 +119,8 @@ Optional, all with working defaults: `COMMAND_CODE_API_BASE`
 `VITE_DEFAULT_SIM_TODAY` (build-time demo clock date), `DATA_BUILD_MEM` (`6g`), `GLAZED_ORDER_POLICY` (`margin`),
 `GLAZED_WASTE_PENALTY` (`0`), `GLAZED_PROMO_SUGGESTIONS` (`true`), `GLAZED_FORECAST_PATH`
 (`/forecast/forecast.parquet`), `GLAZED_CORE_URL` (fixed at `http://core:8000` inside the file),
-`GLAZED_VOICE` (`true`), `GLAZED_LIVE_API_BASE` (`https://api.openai.com`), `GLAZED_LIVE_MODEL` (`gpt-live-1.1`),
-`GLAZED_LIVE_INSTRUCTIONS` (the conversation prompt sent to GPT-Live; empty uses the built-in Spanish default).
+`GLAZED_VOICE` (`true`), `GLAZED_VOICE_API_BASE` (`https://api.openai.com`), `GLAZED_STT_MODEL` (`gpt-transcribe`),
+`GLAZED_TTS_MODEL` (`gpt-realtime-2.1-mini`), `GLAZED_TTS_VOICE` (`marin`).
 
 Known limitation of this profile: the backend's database role `glazed_app` is created by
 `infra/postgres-init.sql` with the literal password `glazed_dev`, which `GLAZED_DATABASE_URL` in the compose file

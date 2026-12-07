@@ -17,7 +17,7 @@ and proposes, and each proposal waits for the manager's approval.
    |  /api/v1
  backend (FastAPI, hexagonal) ---------- DuckDB  data/clean/glazed.duckdb   (all metrics, read-only)
    |        |       |                     Parquet data/forecast/out/forecast.parquet (glm_poisson forecast)
-   |        |       +-- Command Code (intent classifier) · OpenAI GPT-Live (voice sessions)
+   |        |       +-- Command Code (intent classifier) · OpenAI (voice: gpt-transcribe, gpt-realtime-2.1-mini)
    |        +---------- Postgres 16 (cases, proposals, users)       <- db
    |  REST
  core + core-peer-worker (Agent-Core, vertical "glazed") -- Command Code: DeepSeek V4.1 Flash
@@ -67,7 +67,7 @@ Fill in `.env` (every variable is documented in `.env.example`):
 | Variable | Needed for |
 |---|---|
 | `COMMAND_CODE_API_KEY` | required: Agent-Core reasoning and the intent classifier (`deepseek/deepseek-v4.1-flash`) |
-| `GLAZED_LIVE_API_KEY` | optional: OpenAI GPT-Live voice; without it voice reports itself disabled |
+| `GLAZED_VOICE_API_KEY` | optional: OpenAI key for push-to-talk voice; without it voice reports itself disabled |
 | `POSTGRES_PASSWORD` | set a real one before the first `make up` (it is baked into the volume) |
 | `GLAZED_SESSION_SECRET` | required with `GLAZED_AUTH_REQUIRED=true` (`openssl rand -hex 32`) |
 | `GLAZED_PUBLIC_HOST`, `TRAEFIK_NETWORK` | Traefik routing (below) |
@@ -115,18 +115,22 @@ passwordless user picker for demos; never enable it on a real deployment.
 
 ### Voice
 
-Voice is an OpenAI **GPT-Live** realtime session (`gpt-live-1.1`). The browser captures the microphone and speaks
-over WebRTC; the backend exchanges the SDP offer for an answer and mints the session, so the key never reaches the
-browser. GPT-Live owns the conversation while every factual question is *delegated* back to the backend
-(`delegation: {type: "client"}`), which runs the same copilot turn the text chat uses — the agent proposes, the
-backend computes, and no number is ever invented on the voice path.
+Push-to-talk: tap the mic, speak, send. The recording goes to the backend, which transcribes it with OpenAI
+`gpt-transcribe`; the text then runs as an ordinary chat turn, and the reply is read aloud by OpenAI
+`gpt-realtime-2.1-mini`, which the backend drives turn by turn over the Realtime API and returns as `audio/wav`.
+The key stays on the server. `gpt-realtime-2.1-mini` is OpenAI's official replacement for the REST text-to-speech
+models, which shut down on 2027-01-06.
 
-`GLAZED_LIVE_API_KEY` is required; without it `GET /api/v1/voice/config` reports voice disabled and every voice
-route answers 503. The key deliberately has its own name (not `OPENAI_API_KEY`) because the Agent-Core service of
-the same stack carries the Command Code credential under the OpenAI-compatible variables litellm resolves.
-Optional: `GLAZED_LIVE_API_BASE` (`https://api.openai.com`), `GLAZED_LIVE_MODEL` (`gpt-live-1.1`),
-`GLAZED_LIVE_INSTRUCTIONS` (the conversation prompt; empty uses the built-in Spanish default). `GLAZED_VOICE=false`
-disables voice. Microphone capture in the browser requires HTTPS (or `localhost`).
+The spoken reply never changes a number: the backend compares the model's own transcript of what it said with the
+text it was asked to read, and serves no audio if any figure is missing or altered (the text reply is still in the
+chat).
+
+`GLAZED_VOICE_API_KEY` (an OpenAI key) is required; without it `GET /api/v1/voice/config` reports voice disabled
+and the voice routes answer 503. It deliberately has its own name (not `OPENAI_API_KEY`) because the Agent-Core
+service of the same stack carries the Command Code credential under the OpenAI-compatible variables litellm
+resolves. Optional: `GLAZED_VOICE_API_BASE` (`https://api.openai.com`), `GLAZED_STT_MODEL` (`gpt-transcribe`),
+`GLAZED_TTS_MODEL` (`gpt-realtime-2.1-mini`), `GLAZED_TTS_VOICE` (`marin`). `GLAZED_VOICE=false` disables voice.
+Microphone capture in the browser requires HTTPS (or `localhost`).
 
 ## Makefile
 
