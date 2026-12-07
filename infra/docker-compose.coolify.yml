@@ -41,31 +41,58 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    # No bind mount of repository files anywhere in this profile: Coolify does not keep the checkout on the server,
+    # so a mount of a repo directory arrives empty and a mount of a repo file arrives as a directory (coollabsio/coolify
+    # #5169, #8107). Everything the containers need is baked into an image or produced into a named volume.
     volumes:
       - glazed_pgdata:/var/lib/postgresql/data
-      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-glazed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       retries: 10
 
+  # One-shot: creates the backend's role, database and schema if they are missing (what infra/postgres-init.sql does
+  # in the Traefik profile, where that file can be mounted). Idempotent, so it also repairs a volume that was first
+  # initialised without them, and it runs on every deploy. No dollar sign in the SQL, so Compose and Coolify
+  # interpolation can never touch it.
+  db-init:
+    image: postgres:16
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    command:
+      - sh
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 <<'SQL'
+        SELECT 'CREATE ROLE glazed_app LOGIN PASSWORD ''glazed_dev'''
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'glazed_app')\gexec
+        SELECT 'CREATE DATABASE glazed_app OWNER glazed_app'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'glazed_app')\gexec
+        \connect glazed_app
+        CREATE SCHEMA IF NOT EXISTS glazed AUTHORIZATION glazed_app;
+        ALTER ROLE glazed_app SET search_path = glazed, public;
+        SQL
+
   # One-shot: fills the glazed_data volume from the versioned raw_min fixtures on every deploy, because a fresh
   # clone has no data/clean/ and the raw dataset submodule no longer exists. Runs before the backend starts.
-  # data/Dockerfile copies only requirements.txt -- the scripts live in the bind-mounted source tree -- and the
-  # scratch file build_fixture.sh creates goes to /tmp inside the container (the image sets PYTHONDONTWRITEBYTECODE=1),
-  # so the read-only source mount stays untouched and every write lands in the volume.
+  # data/Dockerfile bakes the scripts and the fixtures into the image; every write lands in the volume: glazed.duckdb
+  # and the Parquet tables at its root, and a copy of the raw CSVs under raw/ for the backend's integrity detectors.
   data-build:
     build:
       context: ../data
-    command: ["sh", "build_fixture.sh"]
+    command: ["sh", "-c", "sh build_fixture.sh && mkdir -p /out/raw && cp /work/data/etl/tests/fixtures/raw_min/*.csv /out/raw/"]
     restart: "no"
     mem_limit: ${DATA_BUILD_MEM:-6g}
     volumes:
-      - ../data:/work/data:ro                                          # build.sh + etl/ + forecast/ (fresh each deploy)
-      - ../data/etl/tests/fixtures/raw_min:/raw:ro                     # the 14 versioned CSVs (S5)
-      - glazed_data:/out                                               # read-write: glazed.duckdb + forecast.parquet
+      - glazed_data:/out                                               # read-write: glazed.duckdb + forecast.parquet + raw/
     environment:
-      RAW: /raw
+      RAW: /work/data/etl/tests/fixtures/raw_min                       # baked into the image (S5)
       CLEAN: /out
       FC_OUT: /out
 
@@ -73,15 +100,15 @@ services:
     build: ../backend
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully   # the glazed_app role and database exist
       data-build:
         condition: service_completed_successfully   # GLAZED_DUCKDB_PATH must exist or build_container raises
     environment:
       GLAZED_STORAGE: postgres
       GLAZED_DATABASE_URL: postgresql://glazed_app:glazed_dev@db:5432/glazed_app
       GLAZED_DUCKDB_PATH: /data/glazed.duckdb
-      GLAZED_RAW_PATH: /raw            # the mounted fixtures; absent sales_daily.csv degrades alert 9, never crashes
+      GLAZED_RAW_PATH: /data/raw       # raw CSVs copied into the volume by data-build; absent -> alert 9 degrades, never crashes
       GLAZED_CORE_URL: http://core:8000
       # Same-origin through nginx, so CORS is not needed; left empty (the backend then falls back to its
       # localhost:5173 dev list, which a browser on the public domain never matches -- no wildcard is issued).
@@ -120,7 +147,6 @@ services:
     volumes:
       - glazed_data:/data:ro        # glazed.duckdb + Parquet tables, produced by data-build
       - glazed_data:/forecast:ro    # forecast.parquet at the volume root
-      - ../data/etl/tests/fixtures/raw_min:/raw:ro   # GLAZED_RAW_PATH
     healthcheck:
       # python:3.12-slim ships no curl; this is the same interpreter the service runs. urlopen raises on a
       # non-2xx response, so the check fails on 500 too. Route: public_api.py::health (open router, /api/v1).

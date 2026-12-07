@@ -40,10 +40,15 @@ dataset submodule's upstream repository is gone. The Coolify profile instead:
 ## 2. Create the resource
 
 1. **New resource → Docker Compose** (empty, not a template), pointing at this repository and the branch you deploy.
-2. **Compose file path:** `infra/docker-compose.coolify.yml`.
-3. **Base directory:** `/` (the repository root). The build contexts inside the file are relative to `infra/`
-   (`../backend`, `../agent-core/Core`, `../data`, and `context: ..` for the web image), exactly as in the
-   Traefik profile, so the base directory must be the repository root.
+2. **Base directory:** `/infra`.
+3. **Docker Compose location:** `/docker-compose.coolify.yml` (relative to the base directory).
+
+   Coolify runs Docker Compose in the *base directory*, not in the directory of the compose file, and resolves
+   every relative path from there. The paths inside this file are relative to `infra/` (`../backend`,
+   `../agent-core/Core`, `../data`, `./postgres-init.sql`, and `context: ..` for the web image), so the base
+   directory must be `/infra`. With base directory `/` the first deploy fails with *"The build context "../data"
+   of service "data-build" is outside the repository"*. Keep **Git submodules** enabled: the `core` image builds
+   from the `agent-core` submodule.
 4. Do not add proxy labels or an external network in the Coolify UI: this file relies on Coolify's generated proxy
    configuration.
 
@@ -157,17 +162,21 @@ Agent-Core runs a preflight before it serves: without `COMMAND_CODE_API_KEY` the
 `glazed_data` is a named volume. `data-build` writes into it, and the backend mounts it read-only twice: at `/data`
 (`glazed.duckdb` plus the Parquet tables) and at `/forecast` (`forecast.parquet`).
 
-On every deploy Compose runs `data-build` once, before the backend starts (`backend` waits on
-`service_completed_successfully`), with:
+On every deploy Compose runs two one-shot services before the backend starts (`backend` waits on both with
+`service_completed_successfully`):
 
-- `../data` mounted read-only at `/work/data` — the build scripts and the ETL/forecast packages, always the version
-  from the deployed commit;
-- `../data/etl/tests/fixtures/raw_min` read-only at `/raw` — the 14 versioned CSVs;
-- `glazed_data` mounted read-write at `/out`, with `CLEAN=/out` and `FC_OUT=/out`, so `glazed.duckdb` and
-  `forecast.parquet` land at the volume root, exactly where the backend's two mounts expect them.
+- `db-init` creates the backend's `glazed_app` role, database and schema if they are missing. It is idempotent, so it
+  is safe on every deploy and also repairs a database volume first initialised without them.
+- `data-build` runs the fixture build from its image: `data/Dockerfile` bakes the scripts, the ETL/forecast packages
+  and the 14 versioned CSVs (`RAW=/work/data/etl/tests/fixtures/raw_min`), always the version of the deployed commit.
+  It writes into `glazed_data` mounted at `/out` (`CLEAN=/out`, `FC_OUT=/out`), so `glazed.duckdb` and
+  `forecast.parquet` land at the volume root, and it copies the raw CSVs to `raw/` for the backend's integrity
+  detectors (`GLAZED_RAW_PATH=/data/raw`).
 
-The runtime image (`data/Dockerfile`) contains only the Python requirements, so nothing is written into the image and
-the source tree is mounted read-only; the working tree is never modified by a deploy.
+**This profile mounts no repository file.** Coolify does not keep the checkout on the server after the build: a bind
+mount of a repo directory arrives empty, and a bind mount of a repo file arrives as a directory (coollabsio/coolify
+#5169, #8107). That is why the data pipeline is baked into an image and the database bootstrap is a service instead of
+`infra/postgres-init.sql` mounted into `docker-entrypoint-initdb.d` (which the Traefik profile still does).
 
 What happens if the fixture build fails:
 
@@ -231,7 +240,7 @@ So:
 - Every number in the UI — sales, margins, waste, alerts, forecasts — is computed from a handful of toy rows. Treat it
   as meaningless. A green deploy proves the pipeline (CSV → Parquet → DuckDB → backend → UI) is wired correctly, not
   that the analytics are correct.
-- The raw-layer integrity detector (alert 9) does run against the fixtures mounted at `/raw`, and it has exactly one
+- The raw-layer integrity detector (alert 9) does run against the fixtures that data-build copies to `/data/raw`, and it has exactly one
   thing to say: `SKU-700001` appears in `sales_daily.csv` but in none of the two products in the product master, so it
   is reported as an orphan. That is the detector working, not a data-quality finding about a business.
 - The forecast is absent on purpose (the no-leakage check cannot pass on 31 days), so the backend runs on its weekday
