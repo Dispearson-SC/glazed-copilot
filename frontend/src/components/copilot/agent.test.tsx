@@ -159,7 +159,7 @@ describe("AgentWindow", () => {
     for (const c of ["¿Qué pido hoy?", "¿Por qué tiramos tanta dona?", "Resume las advertencias"]) expect(screen.getByRole("button", { name: c })).toBeInTheDocument();
   });
 
-  it("renders the live-voice mic as a toggle button", async () => {
+  it("renders the tap-to-talk mic as a toggle button", async () => {
     render(<AgentWindow chat={chatOf()} {...props} />, { wrapper: wrap });
     const mic = await screen.findByRole("button", { name: "Hablar con el copiloto" });
     expect(mic.className).toMatch(/w-11/);

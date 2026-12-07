@@ -176,34 +176,22 @@ describe("wave 14 routes", () => {
     expect(JSON.parse(init().body as string)).toEqual({ issue_id: "i1", option_id: "o1", approved: false, reason: "caro" });
   });
 
-  it("openVoiceSession posts the raw SDP offer and returns the answer text", async () => {
-    const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response("v=0 answer", { headers: { "Content-Type": "application/sdp" } }));
+  it("transcribe posts multipart without a JSON content-type; speak returns the audio blob", async () => {
+    const f = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.endsWith("/voice/speak") ? new Response("wav", { headers: { "Content-Type": "audio/wav" } }) : new Response(JSON.stringify({ text: "hola" })),
+    );
     const api = createApi("http://x:1", f as unknown as typeof fetch);
-    await expect(api.openVoiceSession("v=0 offer")).resolves.toBe("v=0 answer");
-    expect(f).toHaveBeenCalledWith("http://x:1/api/v1/voice/session", expect.objectContaining({ method: "POST", body: "v=0 offer", credentials: "include" }));
-    const headers = (f.mock.calls[0][1] as unknown as RequestInit).headers as Record<string, string>;
-    expect(headers["Content-Type"]).toBe("application/sdp");
-    expect(headers.Accept).toBe("application/sdp");
-  });
-
-  it("openVoiceSession hands the conversation context over as JSON", async () => {
-    const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response("v=0 answer"));
-    const api = createApi("http://x:1", f as unknown as typeof fetch);
-    await expect(api.openVoiceSession("v=0 offer", "Manager: hola")).resolves.toBe("v=0 answer");
+    await expect(api.transcribe(new Blob(["a"]), "voice.webm")).resolves.toEqual({ text: "hola" });
     const init = f.mock.calls[0][1] as unknown as RequestInit;
-    expect(JSON.parse(init.body as string)).toEqual({ sdp: "v=0 offer", context: "Manager: hola" });
-    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
-  });
-
-  it("delegateVoice posts the delegation and returns the text to speak", async () => {
-    const answer = { delegation_id: "d1", content: "Pide 40 donas." };
-    const f = mockFetch(answer);
-    const api = createApi("http://x:1", f as unknown as typeof fetch);
-    const body = { delegation_id: "d1", transcript: [{ role: "user" as const, text: "¿Qué pido hoy?" }], text: "¿Qué pido hoy?", case_id: "c1" };
-    await expect(api.delegateVoice(body)).resolves.toEqual(answer);
-    expect(f).toHaveBeenCalledWith("http://x:1/api/v1/voice/delegate", expect.objectContaining({ method: "POST", credentials: "include" }));
-    const init = (f.mock.calls[0] as unknown as [string, RequestInit])[1];
-    expect(JSON.parse(init.body as string)).toEqual(body);
-    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(init.body).toBeInstanceOf(FormData);
+    expect((init.body as FormData).get("audio")).toBeInstanceOf(Blob);
+    expect((init.body as FormData).get("language")).toBe("es");
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+    expect(init.credentials).toBe("include");
+    const blob = await api.speak("hola");
+    expect(blob.size).toBe(3);
+    const sp = f.mock.calls[1][1] as unknown as RequestInit;
+    expect(sp.body).toBe(JSON.stringify({ text: "hola" }));
+    expect((sp.headers as Record<string, string>).Accept).toBe("audio/wav");
   });
 });
