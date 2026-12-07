@@ -79,20 +79,24 @@ services:
         ALTER ROLE glazed_app SET search_path = glazed, public;
         SQL
 
-  # One-shot: fills the glazed_data volume from the versioned raw_min fixtures on every deploy, because a fresh
-  # clone has no data/clean/ and the raw dataset submodule no longer exists. Runs before the backend starts.
-  # data/Dockerfile bakes the scripts and the fixtures into the image; every write lands in the volume: glazed.duckdb
-  # and the Parquet tables at its root, and a copy of the raw CSVs under raw/ for the backend's integrity detectors.
+  # One-shot, on every deploy, before the backend starts: generates the synthetic demo dataset (12 stores, 365 days
+  # ending yesterday in Mexico City, deterministic for a given day) with data/demo_data, builds it, and fills the
+  # glazed_data volume: glazed.duckdb, the Parquet tables and forecast.parquet at its root, and a copy of the raw CSVs
+  # under raw/ for the backend's integrity detectors. data/Dockerfile bakes the generator and scripts into the image,
+  # so nothing is mounted from the repository. Redeploy to move the data to the current day.
+  # DEMO_END_DATE / DEMO_SEED pin the last day / pick another deterministic variant.
   data-build:
     build:
       context: ../data
-    command: ["sh", "-c", "sh build_fixture.sh && mkdir -p /out/raw && cp /work/data/etl/tests/fixtures/raw_min/*.csv /out/raw/"]
+    command: ["sh", "-c", "rm -rf /tmp/raw && python -m demo_data --out /tmp/raw && sh build_fixture.sh && rm -rf /out/raw && mkdir -p /out/raw && cp /tmp/raw/*.csv /out/raw/"]
     restart: "no"
     mem_limit: ${DATA_BUILD_MEM:-6g}
     volumes:
       - glazed_data:/out                                               # read-write: glazed.duckdb + forecast.parquet + raw/
     environment:
-      RAW: /work/data/etl/tests/fixtures/raw_min                       # baked into the image (S5)
+      RAW: /tmp/raw                                                    # written by demo_data in the same run
+      DEMO_END_DATE: ${DEMO_END_DATE:-}                                # empty = yesterday in Mexico City
+      DEMO_SEED: ${DEMO_SEED:-}                                        # empty = the generator's default seed
       CLEAN: /out
       FC_OUT: /out
 

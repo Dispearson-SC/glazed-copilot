@@ -12,7 +12,7 @@ dataset submodule's upstream repository is gone. The Coolify profile instead:
 - joins no external network and publishes no host port; the `web` service only `expose`s port 80 for Coolify's proxy;
 - carries no proxy labels and no `container_name`;
 - keeps the derived data in the named volume `glazed_data`, filled on every deploy by the one-shot `data-build`
-  service from the versioned `data/etl/tests/fixtures/raw_min` CSVs;
+  service from the synthetic demo dataset that `data/demo_data` generates in the same run;
 - gives every long-running service a healthcheck;
 - reads every credential from the environment (Coolify secrets); no secret is written in the file.
 
@@ -167,8 +167,10 @@ On every deploy Compose runs two one-shot services before the backend starts (`b
 
 - `db-init` creates the backend's `glazed_app` role, database and schema if they are missing. It is idempotent, so it
   is safe on every deploy and also repairs a database volume first initialised without them.
-- `data-build` runs the fixture build from its image: `data/Dockerfile` bakes the scripts, the ETL/forecast packages
-  and the 14 versioned CSVs (`RAW=/work/data/etl/tests/fixtures/raw_min`), always the version of the deployed commit.
+- `data-build` generates the demo dataset with `python -m demo_data --out /tmp/raw` (12 stores, 365 days ending
+  yesterday in Mexico City; `DEMO_END_DATE` pins the last day, `DEMO_SEED` picks another deterministic variant) and
+  builds it with `build_fixture.sh` (`RAW=/tmp/raw`). `data/Dockerfile` bakes the generator, the scripts and the
+  ETL/forecast packages, always the version of the deployed commit. **Redeploy to move the data to the current day.**
   It writes into `glazed_data` mounted at `/out` (`CLEAN=/out`, `FC_OUT=/out`), so `glazed.duckdb` and
   `forecast.parquet` land at the volume root, and it copies the raw CSVs to `raw/` for the backend's integrity
   detectors (`GLAZED_RAW_PATH=/data/raw`).
@@ -178,14 +180,14 @@ mount of a repo directory arrives empty, and a bind mount of a repo file arrives
 #5169, #8107). That is why the data pipeline is baked into an image and the database bootstrap is a service instead of
 `infra/postgres-init.sql` mounted into `docker-entrypoint-initdb.d` (which the Traefik profile still does).
 
-What happens if the fixture build fails:
+What happens if the data build fails:
 
 - **ETL stage fails** (or does not produce `glazed.duckdb`) — the script exits non-zero, `data-build` is marked failed,
   the backend is never started, and the deploy fails loudly. This is intentional: without a DuckDB file
   `build_container` raises `GLAZED_DUCKDB_PATH must point to glazed.duckdb` and the backend would crash-loop anyway.
-- **Forecast stage fails** — this is expected on the fixture (its no-leakage check cannot be satisfied by a 31-day
-  span). The script says so, still exits 0, and the backend starts without `/forecast/forecast.parquet`; it falls back
-  to its weekday baseline forecast. This is not an error in the deployment.
+- **Forecast stage fails** — it should not with the demo dataset (365 days; the build log prints
+  `leakage_check_passed=True`). If it does, the script says so, still exits 0, and the backend starts without
+  `/forecast/forecast.parquet` and falls back to its weekday baseline forecast.
 
 Re-running the build is safe: the ETL stage rewrites `glazed.duckdb` from scratch. Nothing deletes the volume unless you
 delete the resource (or the volume) explicitly.
@@ -225,28 +227,21 @@ delete the resource (or the volume) explicitly.
    Run it inside the backend container: open the **backend** service in Coolify and use its terminal, or from the host
    `docker exec -it <backend-container> python -m glazed_backend.scripts.users list` (Coolify appends a suffix to
    container names; find it with `docker ps`). The working directory is already `/app`, so no wrapper is needed and there
-   is no `make` target to use here. The store id in the fixture data is `S001`.
+   is no `make` target to use here. The demo dataset's store ids are `S001`..`S012`.
 6. **Auth.** With `GLAZED_AUTH_REQUIRED=true`, log in with that user; without it, the API is open and the UI shows no
    login. Decide deliberately — see step 3.
 
-## 7. Limits: this dataset proves the deployment, not the product
+## 7. Limits: the demo dataset is synthetic
 
-The fixtures in `data/etl/tests/fixtures/raw_min` are a test fixture: one site, one store (`S001`), two products in the
-master plus one deliberately unknown SKU (`SKU-700001`), January 2026, **6 rows in `sales_daily.csv`** (one of them a
-duplicate, one deliberately messy: `01/06/2026`, lower-case store and SKU) and **1 row in `inventory_daily.csv`**.
+`data/demo_data` generates a plausible but **invented** history: 12 Mexican stores on 10 sites, 30 products priced in
+USD, 365 days ending yesterday, Mexican holidays, weather, promotions, purchase orders and inventory. It is deterministic
+(the same last day and seed give the same CSVs) and it plants explainable stories for the demo (stockout risks, waste,
+expiring stock, a misleading promotion, a late delivery). See `data/README.md` (*Demo dataset*).
 
 So:
 
-- Every number in the UI — sales, margins, waste, alerts, forecasts — is computed from a handful of toy rows. Treat it
-  as meaningless. A green deploy proves the pipeline (CSV → Parquet → DuckDB → backend → UI) is wired correctly, not
-  that the analytics are correct.
-- The raw-layer integrity detector (alert 9) does run against the fixtures that data-build copies to `/data/raw`, and it has exactly one
-  thing to say: `SKU-700001` appears in `sales_daily.csv` but in none of the two products in the product master, so it
-  is reported as an orphan. That is the detector working, not a data-quality finding about a business.
-- The forecast is absent on purpose (the no-leakage check cannot pass on 31 days), so the backend runs on its weekday
-  baseline.
-- To run the real thing, supply the real raw CSVs and load them into the `glazed_data` volume: put the 14 CSVs in a
-  directory reachable from the host, then either run the ETL with `RAW=<dir>`/`CLEAN=/out` against that volume (a
-  `data-build`-style one-off container with the volume mounted read-write), or disable/replace the `data-build` service
-  once the volume is populated and keep `GLAZED_DUCKDB_PATH` pointing at the volume's `glazed.duckdb`. The upstream
-  dataset submodule this repository used to ship is gone, so that data has to come from somewhere else.
+- The numbers are good for showing what the copilot does, not for business conclusions.
+- To run on real data, supply the 14 raw CSVs and load them into the `glazed_data` volume: run the ETL with
+  `RAW=<dir>`/`CLEAN=/out` against that volume (a `data-build`-style one-off container with the volume mounted
+  read-write), or replace the `data-build` command once the volume is populated and keep `GLAZED_DUCKDB_PATH` pointing
+  at the volume's `glazed.duckdb`. The upstream dataset submodule this repository used to ship is gone.
