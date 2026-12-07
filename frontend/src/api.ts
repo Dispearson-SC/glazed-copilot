@@ -1,4 +1,4 @@
-import type { VoiceConfig, TransferOptionsResponse, NoteBody, NoteResult, AdvanceResult, AgentsStatusResponse, AlertRecord, Case, CaseDecisionBody, CaseDecisionResult, InboxCounts, IssueAnalysis, MemoryRecord, MessageContext, PendingResponse, CaseMode, DaySummary, DeliveriesResponse, ExpiringResponse, InventoryResponse, Outlook, Execution, ForecastResponse, Issue, OrderPlan, Proposal, Store, TraceEvent, Turn, TurnRecord } from "./types";
+import type { VoiceConfig, TransferOptionsResponse, NoteBody, NoteResult, AdvanceResult, AgentsStatusResponse, AlertRecord, Case, CaseDecisionBody, CaseDecisionResult, Dataset, InboxCounts, IssueAnalysis, MemoryRecord, MessageContext, PendingResponse, CaseMode, DaySummary, DeliveriesResponse, ExpiringResponse, InventoryResponse, Outlook, Execution, ForecastResponse, Issue, OrderPlan, Proposal, Store, TraceEvent, Turn, TurnRecord } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -94,6 +94,8 @@ export function createApi(baseUrl: string, fetchFn: typeof fetch = (...a) => fet
     logout: () => request<unknown>("/auth/logout", { method: "POST" }),
     me: () => request<{ user: AuthUser }>("/auth/me"),
     listStores: () => request<Store[]>("/stores"),
+    /** The loaded data's span: the demo clock's default day, never a literal date of its own. */
+    getDataset: () => request<Dataset>("/dataset"),
     listCases: (query: { store_id?: string }) => request<Case[]>("/cases", {}, query),
     createCase: (b: { store_id: string; sim_today: string; mode?: CaseMode; title?: string }) =>
       request<Case>("/cases", send("POST", b)),

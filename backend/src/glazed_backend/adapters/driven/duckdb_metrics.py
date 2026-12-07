@@ -15,7 +15,7 @@ from typing import Any
 
 import duckdb
 
-from ...domain import FutureDate, NotFound
+from ...domain import DatasetUnavailable, FutureDate, NotFound
 from ...metrics.backtest import backtest_sku
 from ...metrics.integrity import integrity_issues, scan_sales
 from ...metrics.issues import detect_issues, finalize_options, merge_same_action
@@ -108,6 +108,19 @@ class DuckDBMetrics:
                           " strftime(s.opened_date, '%Y-%m-%d') AS opened_on, strftime(s.closed_date, '%Y-%m-%d') AS closed_on,"
                           " s.opening_time, s.closing_time"
                           " FROM stores s LEFT JOIN sites si ON si.site_id=s.site_id ORDER BY s.store_id")
+
+    def dataset_range(self) -> dict[str, str]:
+        """The span of the loaded data: the first and last day with realised sales (not the calendar, which reaches
+        further than trading, and not the inventory, whose last day may be a day behind the sales). A dataset is
+        regenerated per deploy, so this is the only place that knows where the demo clock can sit."""
+        try:
+            row = self._q("SELECT min(date), max(date) FROM sales_daily")
+        except Exception as exc:  # noqa: BLE001 - a missing table is an empty dataset, not a 500
+            raise DatasetUnavailable(f"the dataset has no trading data: {exc}") from None
+        first, last = (row[0] if row else (None, None))
+        if first is None or last is None:
+            raise DatasetUnavailable("the dataset has no trading data")
+        return {"first_day": first.isoformat(), "last_day": last.isoformat()}
 
     # -- KPIs --------------------------------------------------------------------
     def kpis(self, store_id: str, as_of: date, date_from: date, date_to: date) -> dict[str, Any]:

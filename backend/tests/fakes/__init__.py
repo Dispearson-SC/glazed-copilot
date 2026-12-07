@@ -106,6 +106,14 @@ class FakeMetrics:
                  "region": "Northeast", "site_name": "Bayfront Municipal Airport", "site_type": "Airport",
                  "display_name": "Bayfront Municipal Airport · Gate Area West"}]
 
+    span: dict | None = {"first_day": "2025-10-01", "last_day": "2026-07-18"}  # None: an empty dataset
+
+    def dataset_range(self):
+        if self.span is None:
+            from glazed_backend.domain import DatasetUnavailable
+            raise DatasetUnavailable("the dataset has no trading data")
+        return dict(self.span)
+
     def kpis(self, store_id, as_of, date_from, date_to):
         self._guard(as_of, date_to)
         self.calls.append(("kpis", store_id, as_of, date_from, date_to))

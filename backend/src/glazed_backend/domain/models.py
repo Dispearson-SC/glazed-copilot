@@ -91,6 +91,10 @@ class FutureDate(DomainError):
     """A read tried to go past the case's as_of date."""
 
 
+class DatasetUnavailable(DomainError):
+    """The loaded dataset has no trading data, so a dataset-wide fact (its date span) cannot be answered (HTTP 503)."""
+
+
 def new_id() -> str:
     return uuid.uuid4().hex[:12]
 

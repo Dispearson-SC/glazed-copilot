@@ -149,3 +149,73 @@ describe("useCurrentCase per-store choice", () => {
     await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("a2"));
   });
 });
+
+describe("useCurrentCase follows the loaded dataset", () => {
+  const dataset = { first_day: "2025-11-01", last_day: "2026-11-24", default_sim_today: "2026-11-25" };
+
+  it("creates the default case on the day the endpoint names, not on a literal date", async () => {
+    const created = mk("nov", { sim_today: dataset.default_sim_today, title: `Demo ${dataset.default_sim_today}` });
+    let made = false;
+    const api = fakeApi({
+      getDataset: vi.fn(async () => dataset),
+      listCases: vi.fn(async () => (made ? [created] : [])),
+      createCase: vi.fn(async () => {
+        made = true;
+        return created;
+      }),
+    });
+    mount(api);
+    await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("nov"));
+    expect(api.createCase).toHaveBeenCalledTimes(1);
+    expect(api.createCase).toHaveBeenCalledWith({
+      store_id: "S030", sim_today: "2026-11-25", mode: "live", title: "Demo 2026-11-25",
+    });
+  });
+
+  it("picks the live case of the endpoint's day over one on the stale literal date", async () => {
+    const stale = mk("jul", { sim_today: "2026-07-19", created_at: "2026-07-19T08:00:00Z" });
+    const fresh = mk("nov", { sim_today: dataset.default_sim_today, created_at: "2026-11-25T08:00:00Z" });
+    const api = fakeApi({ getDataset: vi.fn(async () => dataset), listCases: vi.fn(async () => [fresh, stale]) });
+    mount(api);
+    await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("nov"));
+    expect(api.createCase).not.toHaveBeenCalled();
+  });
+
+  it("shows an existing case while the dataset answer is pending and only then creates the default one", async () => {
+    let release!: (d: typeof dataset) => void;
+    const created = mk("nov", { sim_today: dataset.default_sim_today });
+    let made = false;
+    const api = fakeApi({
+      getDataset: vi.fn(() => new Promise<typeof dataset>((r) => { release = r; })),
+      listCases: vi.fn(async () => (made ? [caseA, created] : [caseA])),
+      createCase: vi.fn(async () => {
+        made = true;
+        return created;
+      }),
+    });
+    mount(api);
+    await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("c1")); // never blank meanwhile
+    expect(api.createCase).not.toHaveBeenCalled(); // the date is unknown: do not guess a literal one
+    release(dataset);
+    await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("nov"));
+    expect(api.createCase).toHaveBeenCalledWith({
+      store_id: "S030", sim_today: "2026-11-25", mode: "live", title: "Demo 2026-11-25",
+    });
+  });
+
+  it("falls back to the config date when the endpoint does not answer", async () => {
+    const created = mk("new", { sim_today: D });
+    let made = false;
+    const api = fakeApi({
+      getDataset: vi.fn(async () => { throw new Error("no route"); }),
+      listCases: vi.fn(async () => (made ? [created] : [])),
+      createCase: vi.fn(async () => {
+        made = true;
+        return created;
+      }),
+    });
+    mount(api);
+    await waitFor(() => expect(screen.getByTestId("out")).toHaveTextContent("new"));
+    expect(api.createCase).toHaveBeenCalledWith({ store_id: "S030", sim_today: D, mode: "live", title: `Demo ${D}` });
+  });
+});

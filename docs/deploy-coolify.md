@@ -121,7 +121,7 @@ stop and fix the environment before sending real traffic.
 
 Optional, all with working defaults: `COMMAND_CODE_API_BASE`
 (`https://api.commandcode.ai/provider/v1`), `COMMAND_CODE_MODEL` (`deepseek/deepseek-v4.1-flash`),
-`VITE_DEFAULT_SIM_TODAY` (build-time demo clock date), `DATA_BUILD_MEM` (`6g`), `GLAZED_ORDER_POLICY` (`margin`),
+`VITE_DEFAULT_SIM_TODAY` (build-time fallback demo date, used only when `GET /api/v1/dataset` does not answer; the app normally opens on the day after the last day of the loaded data), `DATA_BUILD_MEM` (`6g`), `GLAZED_ORDER_POLICY` (`margin`),
 `GLAZED_WASTE_PENALTY` (`0`), `GLAZED_PROMO_SUGGESTIONS` (`true`), `GLAZED_FORECAST_PATH`
 (`/forecast/forecast.parquet`), `GLAZED_CORE_URL` (fixed at `http://core:8000` inside the file),
 `GLAZED_VOICE` (`true`), `GLAZED_VOICE_API_BASE` (`https://api.openai.com`), `GLAZED_STT_MODEL` (`gpt-transcribe`),

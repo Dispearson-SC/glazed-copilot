@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useApi } from "../ApiContext";
 import { DEFAULT_SIM_TODAY } from "../config";
+import { simTodayOf } from "../dataset";
+import { useDataset } from "../useDataset";
 import { isSingleStore, scopeStores, useAuth } from "../AuthContext";
 import { useSession } from "../SessionContext";
 import { useCurrentCase } from "../useCurrentCase";
@@ -26,7 +28,8 @@ export default function StoreSwitcher({ children, className = "" }: { children: 
   storeIdRef.current = storeId;
   // Stores open and close on the simulated date of the active case.
   const { currentCase } = useCurrentCase(storeId || stores[0]?.store_id || "", session.refreshKey);
-  const simToday = currentCase?.sim_today ?? DEFAULT_SIM_TODAY;
+  const fallbackDay = simTodayOf(useDataset().dataset);
+  const simToday = currentCase?.sim_today ?? fallbackDay;
   const simTodayRef = useRef(simToday);
   simTodayRef.current = simToday;
 

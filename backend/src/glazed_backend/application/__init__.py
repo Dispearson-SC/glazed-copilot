@@ -41,6 +41,21 @@ class ListCases:
         return self.cases.list(store_id)
 
 
+class GetDataset:
+    """Where the loaded data begins and ends, and the day the demo clock opens on.
+
+    The demo dataset is regenerated on every deploy and ends on the last closed day, so `default_sim_today` is the day
+    after its last day (the day of the deploy). The app asks for this instead of carrying a literal date of its own."""
+
+    def __init__(self, metrics: MetricsPort) -> None:
+        self.metrics = metrics
+
+    def execute(self) -> dict[str, str]:
+        span = self.metrics.dataset_range()
+        last = date.fromisoformat(span["last_day"])
+        return {**span, "default_sim_today": (last + timedelta(days=1)).isoformat()}
+
+
 class ArchiveCase:
     """Mark a test case (and every case it forked; never the shared issue cases it opened) as archived: it keeps its own data but leaves every
     cross-case view. Idempotent."""

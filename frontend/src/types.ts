@@ -16,6 +16,14 @@ export interface Store {
 /** What users see: site and store, never the code. */
 export const storeLabel = (s: Pick<Store, "name" | "display_name">): string => s.display_name || s.name;
 
+/** GET /dataset: the span of the loaded data, so the app's dates follow the dataset instead of a literal. */
+export interface Dataset {
+  first_day: string;
+  last_day: string;
+  /** last_day + 1: the day the demo clock opens on. */
+  default_sim_today: string;
+}
+
 export type CaseMode = "live" | "sandbox" | "backtest";
 
 export interface Case {

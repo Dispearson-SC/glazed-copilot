@@ -151,6 +151,11 @@ def build_public_router(c: Any, guard: AuthGuard) -> APIRouter:
     def stores(request: Request):
         return [s for s in c.metrics.stores() if guard.allowed(request, s["store_id"])]
 
+    @r.get("/dataset")
+    def dataset():
+        """The loaded data's span and the demo clock's default day. Not store scoped: it describes the dataset."""
+        return uc.GetDataset(c.metrics).execute()
+
     @r.post("/cases", status_code=201)
     def create_case(b: NewCase, request: Request):
         guard.ensure_store(request, b.store_id)

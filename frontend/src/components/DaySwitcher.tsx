@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useApi } from "../ApiContext";
-import { MAX_SIM_DATE, MIN_SIM_DATE } from "../config";
+import { simBounds } from "../dataset";
 import { shiftDate } from "../format";
 import { useSession } from "../SessionContext";
 import { ensureCaseAt, liveAt, useCurrentCase } from "../useCurrentCase";
+import { useDataset } from "../useDataset";
 import { usePolling } from "../usePolling";
 import Toast from "./copilot/Toast";
 
@@ -22,6 +23,8 @@ export default function DaySwitcher({ storeId, className = "" }: { storeId: stri
   const api = useApi();
   const session = useSession();
   const { currentCase } = useCurrentCase(storeId, session.refreshKey);
+  // The clock never leaves the loaded data: first trading day back, the dataset's default day forward.
+  const bounds = simBounds(useDataset().dataset);
   const cases = usePolling(
     () => (storeId ? api.listCases({ store_id: storeId }) : Promise.resolve([])),
     60_000,
@@ -100,13 +103,13 @@ export default function DaySwitcher({ storeId, className = "" }: { storeId: stri
   return (
     <div className={`flex flex-col items-center ${className}`}>
       <div role="group" aria-label="Cambiar día" className="flex h-7 items-center rounded-full border border-partition/60 bg-elevation px-1">
-        <button type="button" aria-label="Día anterior" disabled={busy || date <= MIN_SIM_DATE} onClick={() => void back()} className={btn}>
+        <button type="button" aria-label="Día anterior" disabled={busy || date <= bounds.min} onClick={() => void back()} className={btn}>
           <span aria-hidden="true" className="material-symbols-outlined text-[18px]">chevron_left</span>
         </button>
         <span data-testid="day-switcher-date" className="min-w-[96px] px-1 text-center font-label-sm text-label-sm text-on-surface-variant">
           {dayLabel(date)}
         </span>
-        <button type="button" aria-label="Día siguiente" disabled={busy || date >= MAX_SIM_DATE} onClick={() => void forward()} className={btn}>
+        <button type="button" aria-label="Día siguiente" disabled={busy || date >= bounds.max} onClick={() => void forward()} className={btn}>
           <span aria-hidden="true" className="material-symbols-outlined text-[18px]">chevron_right</span>
         </button>
       </div>

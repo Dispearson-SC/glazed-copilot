@@ -69,7 +69,10 @@ describe("DaySwitcher", () => {
   it("forward on the latest case advances exactly once", async () => {
     const advanceCase = vi.fn(async () => ({ sim_today: "2026-03-02", new_alerts: [], outcomes: [] }));
     const createCase = vi.fn(async () => caseA);
-    open(fakeApi({ listCases: async () => [{ ...caseA, sim_today: "2026-07-19" }], advanceCase, createCase }));
+    // Dataset answer pending: the hook creates no default case and the fallback limits keep forward enabled, so any
+    // createCase call could only come from forward itself.
+    const getDataset = vi.fn(() => new Promise(() => {}));
+    open(fakeApi({ getDataset, listCases: async () => [{ ...caseA, sim_today: "2026-07-19" }], advanceCase, createCase }));
     await userEvent.click(await screen.findByRole("button", { name: "Día siguiente" }));
     await waitFor(() => expect(advanceCase).toHaveBeenCalledTimes(1));
     expect(createCase).not.toHaveBeenCalled();
@@ -116,5 +119,41 @@ describe("DaySwitcher", () => {
   it("disables forward at the last day", async () => {
     open(fakeApi({ listCases: async () => [{ ...caseA, sim_today: "2026-09-30" }] }));
     expect(await screen.findByRole("button", { name: "Día siguiente" })).toBeDisabled();
+  });
+
+  it("takes the day limits from the loaded dataset, not from the config literals", async () => {
+    const dataset = { first_day: "2025-11-01", last_day: "2026-11-24", default_sim_today: "2026-11-25" };
+    open(fakeApi({
+      getDataset: vi.fn(async () => dataset),
+      listCases: async () => [{ ...caseA, sim_today: "2025-11-01" }],
+    }));
+    expect(await screen.findByTestId("day-switcher-date")).toHaveTextContent("1 nov 2025");
+    expect(screen.getByRole("button", { name: "Día anterior" })).toBeDisabled(); // first_day, not 2025-10-01
+  });
+
+  it("stops forward at the dataset's default day even when it is before the old config maximum", async () => {
+    const dataset = { first_day: "2025-11-01", last_day: "2026-07-18", default_sim_today: "2026-07-19" };
+    open(fakeApi({
+      getDataset: vi.fn(async () => dataset),
+      listCases: async () => [{ ...caseA, sim_today: "2026-07-19" }],
+    }));
+    expect(await screen.findByTestId("day-switcher-date")).toHaveTextContent("19 jul 2026");
+    expect(screen.getByRole("button", { name: "Día siguiente" })).toBeDisabled(); // the old limit was 2026-09-30
+  });
+
+  it("keeps the case date switchable past the stale literal when the dataset says so", async () => {
+    const dataset = { first_day: "2025-11-01", last_day: "2026-11-24", default_sim_today: "2026-11-25" };
+    open(fakeApi({
+      getDataset: vi.fn(async () => dataset),
+      listCases: async () => [{ ...caseA, sim_today: "2026-11-20" }],
+    }));
+    expect(await screen.findByTestId("day-switcher-date")).toHaveTextContent("20 nov 2026");
+    expect(screen.getByRole("button", { name: "Día siguiente" })).toBeEnabled();
+  });
+
+  it("falls back to the config limits when the endpoint does not answer", async () => {
+    open(fakeApi({ getDataset: vi.fn(async () => { throw new Error("boom"); }), listCases: async () => [{ ...caseA, sim_today: "2026-09-30" }] }));
+    expect(await screen.findByTestId("day-switcher-date")).toHaveTextContent("30 sep 2026");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Día siguiente" })).toBeDisabled());
   });
 });

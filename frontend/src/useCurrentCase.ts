@@ -1,8 +1,10 @@
 import type { Api } from "./api";
 import { useApi } from "./ApiContext";
 import { DEFAULT_SIM_TODAY } from "./config";
+import { simTodayOf } from "./dataset";
 import { readStoredCase, useSession } from "./SessionContext";
 import type { Case } from "./types";
+import { useDataset } from "./useDataset";
 import { usePolling } from "./usePolling";
 
 const byAge = (a: Case, b: Case) =>
@@ -36,11 +38,12 @@ export function ensureCaseAt(api: Api, storeId: string, simToday: string, title 
   return p;
 }
 
-const ensureDefaultCase = (api: Api, storeId: string) => ensureCaseAt(api, storeId, DEFAULT_SIM_TODAY);
-
 export function useCurrentCase(storeId: string, refreshKey = 0) {
   const api = useApi();
   const { caseIds } = useSession();
+  const { dataset, loading: datasetLoading } = useDataset();
+  // The default day comes from the loaded dataset (regenerated on every deploy), never from a literal.
+  const simToday = simTodayOf(dataset);
   const caseId = caseIds[storeId] ?? "";
   const res = usePolling(
     async () => {
@@ -49,17 +52,19 @@ export function useCurrentCase(storeId: string, refreshKey = 0) {
       // A chosen id only counts when it is one of this store's cases.
       const chosen = caseId && cases.some((c) => c.case_id === caseId && c.store_id === storeId) ? caseId : "";
       const remembered = chosen ? "" : readStoredCase(storeId);
-      if (remembered && cases.some((c) => c.case_id === remembered)) return pickCase(cases, remembered);
-      if (chosen || liveAt(cases, DEFAULT_SIM_TODAY).length > 0) return pickCase(cases, chosen);
+      if (remembered && cases.some((c) => c.case_id === remembered)) return pickCase(cases, remembered, simToday);
+      if (chosen || liveAt(cases, simToday).length > 0) return pickCase(cases, chosen, simToday);
+      // Until the dataset answers the default day is unknown: show what exists, create nothing on a guessed date.
+      if (datasetLoading) return pickCase(cases, chosen, simToday);
       try {
-        return pickCase(await ensureDefaultCase(api, storeId), chosen);
+        return pickCase(await ensureCaseAt(api, storeId, simToday), chosen, simToday);
       } catch {
-        return pickCase(cases, chosen);
+        return pickCase(cases, chosen, simToday);
       }
     },
     60_000,
     false,
-    [storeId, refreshKey, caseId],
+    [storeId, refreshKey, caseId, simToday, datasetLoading],
     { keepOnChange: true },
   );
   // Never hand back a case of another store while the new store's cases are loading.

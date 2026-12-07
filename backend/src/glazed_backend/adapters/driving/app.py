@@ -13,7 +13,8 @@ from ...application import TurnTracker
 from ..driven.forecast import BaselineForecast, WeekdayFlow
 from ..driven.memory import InMemoryDecisionMemories, InMemoryOutcomes, InMemoryTurns, InMemoryUsers
 from ...application.auth import LoginThrottle, PasswordHasher, SessionTokens, ensure_admin
-from ...domain import DomainError, FutureDate, InvalidCredentials, InvalidTransition, NotFound, TooManyAttempts, Unprocessable
+from ...domain import (DatasetUnavailable, DomainError, FutureDate, InvalidCredentials, InvalidTransition, NotFound,
+                       TooManyAttempts, Unprocessable)
 from ...domain.models import CoreError
 from .auth_api import AuthGuard, build_auth_router
 from .internal_api import build_internal_router
@@ -104,6 +105,7 @@ def create_app(c: Container) -> FastAPI:
     app.add_exception_handler(FutureDate, err(400))
     app.add_exception_handler(CoreError, err(502))
     app.add_exception_handler(Unprocessable, err(422))
+    app.add_exception_handler(DatasetUnavailable, err(503))  # the dataset holds no trading day yet
     app.add_exception_handler(DomainError, err(400))
     app.include_router(build_auth_router(c, guard))
     app.include_router(build_public_router(c, guard))
@@ -195,14 +197,15 @@ def build_voice(env: dict[str, str]) -> Any:
 
 def build_forecasters(env: dict[str, str]) -> list[Any]:
     """The Parquet forecast comes first when GLAZED_FORECAST_PATH points at an existing file; the baseline always
-    follows, so a missing file never breaks the service and cases dated before the file's origin still get a forecast."""
+    follows, so a missing file never breaks the service and cases dated before the file's origin still get a forecast.
+    The origin is the file's own training cutoff unless GLAZED_FORECAST_ORIGIN pins one."""
     from datetime import date
-    from ..driven.forecast import FileForecast, HOLDOUT_ORIGIN
+    from ..driven.forecast import FileForecast
     path = env.get("GLAZED_FORECAST_PATH", "")
     chain: list[Any] = []
     if path and os.path.isfile(path):
         origin = env.get("GLAZED_FORECAST_ORIGIN")
-        chain.append(FileForecast(path, date.fromisoformat(origin) if origin else HOLDOUT_ORIGIN))
+        chain.append(FileForecast(path, date.fromisoformat(origin) if origin else None))
     return chain + [BaselineForecast()]
 
 

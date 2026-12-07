@@ -37,6 +37,8 @@ export function fakeApi(over: Partial<Record<keyof Api, unknown>> = {}): Api {
     demoLogin: vi.fn(async () => { throw new ApiError(404, "Not Found"); }),
     logout: vi.fn(async () => ({})),
     listStores: vi.fn(async () => [store, store2]),
+    /** The bundled fixture's span, so a test that says nothing about the dataset sees the dates it always saw. */
+    getDataset: vi.fn(async () => ({ first_day: "2025-10-01", last_day: "2026-07-18", default_sim_today: "2026-07-19" })),
     listCases: vi.fn(async () => [caseA]),
     createCase: vi.fn(async () => caseA),
     advanceCase: vi.fn(async () => ({ sim_today: "2026-03-02", new_alerts: [], outcomes: [] })),
