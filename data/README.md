@@ -99,7 +99,14 @@ What it produces:
 - **Planted demo stories** in the last 14-56 days: stockout-prone SKUs, overstock with real waste,
   an unreceived purchase order past its expected date, a surplus store next to one in deficit (transfer),
   and the alert-9 integrity pair (one SKU written as `SKU100007` with more than $10,000 of sales next to
-  unknown `SKU-7xxxxx` codes in the raw layer).
+  unknown `SKU-7xxxxx` codes in the raw layer). Under-ordering stories stay active through the last day so their
+  stockout risk shows "today"; the transfer pair is orange juice (Tue/Fri supplier) between the two Plaza Satélite
+  stores.
+- **Open orders at the end.** The order placed on the last day for the next delivery is written as an open
+  `In transit` line, as in a real export taken that evening. Without it the backend would see only the closing
+  stock and flag a next-day stockout on about half of every store's products. Measured on a local stack: 10-20
+  issues per store (about 4 stockout risks, plus waste, expiring stock, a misleading promotion and the integrity
+  pair; one transfer and one late delivery).
 
 The generator is written so the cleaning ETL finds nothing to repair: it passes `validation.json` with
 every check green (sales reconcile with the store KPIs on 100% of store-days) and leaves enough non-censored

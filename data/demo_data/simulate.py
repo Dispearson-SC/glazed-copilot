@@ -36,6 +36,11 @@ RAIN_CONVERSION_LOSS = 0.9  # a rainy day keeps part of the walk-in traffic at h
 
 # Ordering policy of the demo company (used to lay down purchase orders and receptions).
 ORDER_COVER = 1.15  # order 15 % above the expected demand (a tight policy: stockouts and some waste)
+# The order already placed on the last day for the next delivery (lead 1, daily suppliers) is written as an open
+# "In transit" line, sized at this many days of demand minus the closing stock. Without it the backend sees only the
+# ~0.15 day of closing stock and its next-day stockout risk (threshold 0.30) fires for about half of every store's
+# SKUs, drowning the planted stories. A margin above ORDER_COVER keeps the accidental risk at a few percent.
+IN_TRANSIT_COVER = 1.5
 DAMAGE_PROBABILITY = 0.004
 # Units per transaction, and the share of passers-by who buy (transactions / footfall).
 UNITS_PER_TICKET = 1.7
@@ -510,7 +515,32 @@ class Simulator:
             sales.append([d.isoformat(), store.store_id, self._sales_sku(store, product), str(sold),
                           money(unit_price), money(gross), money(discount), money(net),
                           promo.promo_id if promo is not None else ""])
+        self._order_in_transit(store, site_region, open_days, product, stories, lots)
         return sales, inventory
+
+    def _order_in_transit(self, store: Store, site_region: str, open_days: list[OpenDay], product: Product,
+                          stories: list[catalog.Story], lots: list["Lot"]) -> None:
+        """The order placed on the window's last day for the next delivery, still open at the end of the data.
+
+        Only when that order date falls inside the window (next delivery - lead <= window end); an under-ordering
+        story still active on the last day scales it down, so its stockout stays visible."""
+        if not open_days:
+            return
+        supplier = self.supplier_by_id[product.supplier_id]
+        weekdays = parse_delivery_days(supplier.delivery_days)
+        end = self.window.end
+        nxt = end + timedelta(days=1)
+        while nxt.isoweekday() not in weekdays:
+            nxt += timedelta(days=1)
+        if nxt - timedelta(days=supplier.lead_time_days) > end:
+            return  # that order is placed after the data ends
+        mean = self._mean_demand(store, site_region, open_days[-1], product)
+        closing = sum(lot.qty for lot in lots)
+        mult = min(1.0, self._story_multiplier(stories, product, end))
+        qty = _order_qty(max(0.0, mean * IN_TRANSIT_COVER - closing) * mult, product)
+        if qty > 0:
+            self._orders.append(Order(store.store_id, product.supplier_id, product.sku, nxt, qty,
+                                      product.unit_cost_cents, False))
 
     def _sales_sku(self, store: Store, product: Product) -> str:
         """Alert 9: one store writes the SKU without the dash; the ETL normalises the key."""

@@ -194,7 +194,7 @@ PRODUCTS = (
     Product("SKU-100019", "Refresco embotellado", "Beverage", "Packaged Bev", "Refrescos", "Bebidas del Bajío", "SUP04",
             85, 200, 24, 180, False, "Ambient", 8.0, summer_boost=0.20),
     Product("SKU-100020", "Jugo de naranja", "Beverage", "Packaged Bev", "Jugos", "Aguas del Valle", "SUP04", 105, 280,
-            6, 2, True, "Chilled", 12.0),
+            6, 7, True, "Chilled", 12.0),
     # --- Food ----------------------------------------------------------------
     Product("SKU-100007", "Sándwich de pavo y queso", "Food", "Sandwiches", "Sándwiches", "Cocina Don Chuy", "SUP03", 210,
             540, 6, 2, True, "Chilled", 9.0),
@@ -286,12 +286,16 @@ class Story:
 
 
 STORIES = (
-    Story("S003", "SKU-100001", "stockout-prone donuts (under-ordered)", 45, 8, 0.45),
-    Story("S009", "SKU-100026", "stockout-prone tamales (under-ordered)", 30, 4, 0.40),
+    Story("S003", "SKU-100001", "stockout-prone donuts (under-ordered)", 45, 0, 0.45),
+    Story("S009", "SKU-100026", "stockout-prone tamales (under-ordered)", 30, 0, 0.40),
     Story("S004", "SKU-100005", "overstock + expiry (merma) on croissants", 50, 0, 2.60),
     Story("S008", "SKU-100009", "overstock + expiry (merma) on pan de elote", 40, 0, 2.40),
-    Story("S002", "SKU-100003", "concha surplus for a transfer (airport T2)", 70, 0, 6.00),
-    Story("S001", "SKU-100003", "concha deficit for a transfer (airport T1)", 40, 0, 0.25),
+    Story("S006", "SKU-100002", "stockout-prone donuts (under-ordered)", 35, 0, 0.40),
+    Story("S012", "SKU-100001", "stockout-prone donuts (under-ordered)", 30, 0, 0.45),
+    # Transfer pair: same site (ST02, the cheapest transfer) and a Tue/Fri supplier with a 2-day lead, so the
+    # receiver's deficit window reaches the transfer's arrival day (a daily supplier refills before any transfer).
+    Story("S003", "SKU-100020", "orange juice surplus for a transfer (Plaza Satelite)", 70, 0, 3.20),
+    Story("S004", "SKU-100020", "orange juice deficit for a transfer (Plaza Satelite kiosk)", 40, 0, 0.05),
 )
 
 # Store-SKU that is written with a key variant in the raw sales layer (alert 9, >= $10,000 of sales).

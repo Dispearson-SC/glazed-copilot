@@ -343,8 +343,8 @@ def test_planted_stories_are_recent_and_in_the_right_shape(full: Path):
     # stockout-prone: a planted store/SKU with stockout hours in the recent window
     stockouts = {(r["store_id"], r["sku"]) for r in inventory
                  if float(r["stockout_hours"]) > 0 and date.fromisoformat(r["date"]) >= recent}
-    deficit = {("S001", "SKU-100003")}
-    assert deficit <= stockouts
+    under_ordered = {("S003", "SKU-100001"), ("S009", "SKU-100026"), ("S006", "SKU-100002"), ("S012", "SKU-100001")}
+    assert under_ordered <= stockouts
     # overstock + expiry: real waste on the planted SKU inside the window
     waste = {(r["store_id"], r["sku"]) for r in inventory
              if int(r["expired_qty"]) > 0 and date.fromisoformat(r["date"]) >= recent}
@@ -352,9 +352,9 @@ def test_planted_stories_are_recent_and_in_the_right_shape(full: Path):
     # surplus next to a deficit: the surplus store holds far more than the deficit store
     closing: dict[tuple[str, str], int] = {}
     for r in inventory:
-        if r["sku"] == "SKU-100003" and r["date"] == END.isoformat():
+        if r["sku"] == "SKU-100020" and r["date"] == END.isoformat():
             closing[(r["store_id"], r["sku"])] = int(r["closing_qty"])
-    assert closing.get(("S002", "SKU-100003"), 0) > closing.get(("S001", "SKU-100003"), 0)
+    assert closing.get(("S003", "SKU-100020"), 0) > closing.get(("S004", "SKU-100020"), 0)
     # late delivery: unreceived lines past their expected date
     late = [r for r in read(out, "purchase_orders")
             if r["received_date"] == "" and date.fromisoformat(r["expected_date"]) < END]
@@ -413,3 +413,17 @@ def test_cli_honours_the_environment(tmp_path: Path, monkeypatch):
 def test_writer_rejects_a_row_with_the_wrong_width(tmp_path: Path):
     with pytest.raises(ValueError):
         writer.write_csvs({"sites": [["ST01", "x"]]}, tmp_path / "bad")
+
+
+def test_the_last_days_orders_are_open_for_the_next_delivery(full: Path):
+    """Daily suppliers: the order placed on the last day (delivery END + 1) is an open In-transit line, so the
+    backend's next-day stockout risk counts it; an under-ordering story active on the last day keeps it small."""
+    nxt = (END + timedelta(days=1)).isoformat()
+    open_lines = {(r["store_id"], r["sku"]): int(r["qty_ordered"]) for r in read(full, "purchase_orders")
+                  if r["expected_date"] == nxt and r["status"] == "In transit"}
+    daily = {p.sku for p in catalog.PRODUCTS if p.supplier_id in {"SUP01", "SUP02", "SUP03", "SUP05"}}
+    assert len({k for k in open_lines if k[1] in daily}) > 100
+    assert all(r["order_date"] == END.isoformat() for r in read(full, "purchase_orders") if r["expected_date"] == nxt)
+    plain = [q for (st, sku), q in open_lines.items() if st == "S003" and sku == "SKU-100002"]
+    starved = open_lines.get(("S003", "SKU-100001"), 0)
+    assert plain and starved < plain[0]
